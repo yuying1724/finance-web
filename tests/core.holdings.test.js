@@ -13,6 +13,7 @@ test('預估賣出費用：跟券商 app 的損益一致（手續費 0.1425%、�
     { inst: etf, mv: 100 * 200, cost: 18000, broker: 1952 }, // ETF
     { inst: stock, mv: 500 * 30, cost: 12000, broker: 2934 }, // 股票 A
     { inst: stock, mv: 80 * 300, cost: 30000, broker: -6106 }, // 股票 B
+    { inst: etf, mv: 25 * 100, cost: 2700, broker: -222 }, // 小額 ETF：手續費不足 20 元以 20 元計
   ];
   for (const c of cases) {
     const v = { mvBase: c.mv, totalBase: c.mv - c.cost, missing: false };
@@ -28,8 +29,11 @@ test('預估賣出費用：美股／複委託、缺價格不扣；證券帳戶�
   assert.equal(us.total, 0);
   assert.equal(FinHoldings.estimateSellCost({ mvBase: 1000, missing: false }, etf, { market: '複委託' }, 'TWD').total, 0);
   assert.equal(FinHoldings.estimateSellCost({ missing: true }, stock, TW_BROKER, 'TWD').total, 0);
-  const disc = FinHoldings.estimateSellCost({ mvBase: 100000, missing: false }, stock, { market: '台股', feeRate: 0.001425, feeDiscount: 0.28, taxRateStock: 0.003 }, 'TWD');
+  const disc = FinHoldings.estimateSellCost({ mvBase: 100000, missing: false }, stock, { market: '台股', feeRate: 0.001425, feeDiscount: 0.28, minFee: 1, taxRateStock: 0.003 }, 'TWD');
   assert.deepEqual([disc.fee, disc.tax], [39, 300]);
   // 沒有證券帳戶設定：用預設費率
   assert.equal(FinHoldings.estimateSellCost({ mvBase: 100000, missing: false }, stock, null, 'TWD').total, 142 + 300);
+  // 最低手續費：預設 20 元；證券帳戶設定有填就用設定值
+  assert.equal(FinHoldings.estimateSellCost({ mvBase: 1000, missing: false }, stock, TW_BROKER, 'TWD').fee, 20);
+  assert.equal(FinHoldings.estimateSellCost({ mvBase: 1000, missing: false }, stock, Object.assign({}, TW_BROKER, { minFee: 1 }), 'TWD').fee, 1);
 });
