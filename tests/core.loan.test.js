@@ -155,3 +155,25 @@ test('中途開帳：已繳 36 期、剩 478,272 → 期別從第 37 期起算�
   // 沒填開帳資料：跟以前一樣從第 1 期列起
   assert.equal(FinLoan.schedule(Object.assign({}, settings, { openTerm: null, openBalance: null, payment: null }), 0)[0].period, 1);
 });
+
+test('按日計息（實際天數 ÷ 365）：逐期本金／利息照實際天數計算；預設仍是按月', () => {
+  const base = { principal: 800000, rate: 3.1, terms: 84, startDate: '2023-09-14', payDay: 14, method: '本息平均攤還', payment: 10606 };
+  const s = FinLoan.schedule({ ...base, interestBasis: '按日', openTerm: 32, openBalance: 515512 }, 0);
+  // 6/14～10/14 的本金／利息（假資料，照實際天數計算）
+  assert.deepEqual(s.slice(0, 5).map((r) => [r.date, r.principal, r.interest, r.balance]), [
+    ['2026-06-14', 9249, 1357, 506263],
+    ['2026-07-14', 9316, 1290, 496947],
+    ['2026-08-14', 9298, 1308, 487649],
+    ['2026-09-14', 9322, 1284, 478327],
+    ['2026-10-14', 9387, 1219, 468940],
+  ]);
+  assert.equal(s[s.length - 1].balance, 0);
+  assert.equal(s[s.length - 1].period, 84);
+  // 第一期（沒有開帳期數）從起貸日起算天數
+  const fresh = FinLoan.schedule({ principal: 365000, rate: 10, terms: 3, startDate: '2026-01-15', payDay: 15, method: '只繳息', interestBasis: '按日' }, 0);
+  assert.deepEqual(fresh.map((r) => r.interest), [3100, 2800, 3100]); // 31、28、31 天
+  // 沒填（或按月）：跟以前一樣是年利率 ÷ 12
+  const monthly = FinLoan.schedule({ ...base, openTerm: 36, openBalance: 478272 }, 0);
+  assert.equal(monthly[0].interest, Math.round(478272 * 0.031 / 12));
+  assert.deepEqual(FinLoan.INTEREST_BASIS, ['按月', '按日']);
+});
