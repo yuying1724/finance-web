@@ -37,6 +37,11 @@ function afternoonPriceJob() {
   try { FinMaint.snapshot(FinClock.now()); } catch (e) { try { Logger.log('淨資產快照失敗：' + (e && e.stack ? e.stack : e)); } catch (x) { /* ignore */ } }
 }
 
+/** 每小時：到了各支手機設定的時間，有待辦就推播通知（詳見 FinPush） */
+function pushJob() {
+  try { FinPush.runHourly(FinClock.now()); } catch (e) { try { Logger.log('推播排程失敗：' + (e && e.stack ? e.stack : e)); } catch (x) { /* ignore */ } }
+}
+
 /** 每週日清晨：備份整份試算表到雲端硬碟 */
 function weeklyBackupJob() {
   try { FinMaint.backup(FinClock.now(), '每週自動'); } catch (e) { try { Logger.log('備份失敗：' + (e && e.stack ? e.stack : e)); } catch (x) { /* ignore */ } }

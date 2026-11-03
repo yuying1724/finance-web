@@ -20,6 +20,7 @@ test.after(async () => { if (browser) await browser.close(); });
 async function open(opts = {}) {
   const s = await startDevServer({ demo: opts.demo !== false });
   const ctx = await browser.newContext({ viewport: opts.viewport || { width: 390, height: 844 }, locale: 'zh-TW', hasTouch: true, isMobile: !opts.desktop, serviceWorkers: 'block' });
+  if (opts.initScript) await ctx.addInitScript(opts.initScript); // 每個頁面載入前先跑（例如模擬推播 API）
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
   const errors = [];
@@ -1059,12 +1060,13 @@ test('待辦頁：到期的待確認與 7 天內的信用卡帳單在「現在�
     // 繳卡費的銀行沒錢：7 天內不夠扣款，排在最上面，有「轉帳補足」
     const shortRow = page.locator('[data-testid=todo-now] [data-testid=todo-short]').first();
     assert.equal(await shortRow.getAttribute('data-account'), '待辦測試銀行');
-    assert.match(await shortRow.innerText(), /待辦測試銀行 可能不夠扣款[\s\S]*差 NT\$1,334/);
+    // 1,234（卡費）＋ 100（今天的待確認）；30 天內再碰到下個月同一天時會再多 100（月份只有 30 天時）
+    assert.match(await shortRow.innerText(), /待辦測試銀行 可能不夠扣款[\s\S]*差 NT\$1,[34]34/);
     assert.equal(await page.locator('[data-testid=todo-now] li').first().getAttribute('data-testid'), 'todo-short');
     await shortRow.locator('[data-testid=todo-topup]').click();
     await page.waitForSelector('.sheet');
     assert.match(await page.locator('.sheet').innerText(), /轉帳/);
-    assert.equal(await page.locator('.sheet .amount-input').first().inputValue(), '1334');
+    assert.match(await page.locator('.sheet .amount-input').first().inputValue(), /^1[34]34$/);
     await page.click('.sheet [aria-label="關閉"]'); await page.waitForSelector('.sheet', { state: 'detached' });
     assert.match(await page.locator('[data-testid=todo-later]').innerText(), /還沒到日子（0）/);
     // 繳款按鈕開「記一筆」轉帳，金額帶待繳
@@ -2225,5 +2227,62 @@ test('已實現分析：投資頁「已實現」看勝率、合計、平均持�
     await page.click('[data-testid=rz-modes] [data-mode="12m"]');
     await page.waitForFunction(() => (document.querySelector('[data-testid=rz-total]') || {}).textContent === '-NT$5,000');
     assert.equal(await page.locator('[data-testid=rz-trade]').count(), 1);
+  });
+});
+
+/** 模擬手機上的推播環境：假的 service worker 登錄、PushManager、Notification（測試用 context 擋掉了真的 service worker） */
+const PUSH_INIT = () => {
+  const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/e2e-sub-1', toJSON() { return { endpoint: this.endpoint, keys: { p256dh: 'BKxE2E', auth: 'auE2E' } }; }, unsubscribe: async () => { reg.__sub = null; window.__pushUnsub = true; return true; } };
+  const reg = { __sub: null, scope: location.origin + '/', update: async () => {}, pushManager: { getSubscription: async () => reg.__sub, subscribe: async (o) => { window.__pushOpts = { userVisibleOnly: o.userVisibleOnly, keyLen: o.applicationServerKey.length, firstByte: o.applicationServerKey[0] }; reg.__sub = sub; return sub; } } };
+  Object.defineProperty(navigator, 'serviceWorker', { value: { getRegistration: async () => reg, ready: Promise.resolve(reg), register: async () => reg, addEventListener() {}, controller: null }, configurable: true });
+  window.PushManager = function PushManager() {};
+  window.__notifPerm = 'granted';
+  window.Notification = { get permission() { return window.__notifPerm; }, requestPermission: async () => window.__notifPerm };
+};
+
+test('推播通知：設定頁開啟（要求權限、向瀏覽器登記、交給後端）、改時間、測試推播、關閉；權限被拒時不能開', { skip }, async () => {
+  await withApp({ initScript: PUSH_INIT }, async (a) => {
+    const { page, s } = a;
+    const be = s.backend;
+    await a.login(); await page.waitForSelector('[data-testid=networth]');
+    await a.tab('settings');
+    await page.waitForFunction(() => /未開啟/.test(document.querySelector('[data-testid=push-status]')?.innerText || ''));
+    await page.selectOption('[data-testid=push-hour]', '20');
+    await page.click('[data-testid=push-enable]');
+    await page.waitForFunction(() => /已開啟/.test(document.querySelector('[data-testid=push-status]')?.innerText || ''));
+    assert.match(await a.toast().innerText(), /每天 20 點左右/);
+    // 向瀏覽器登記時用了後端的 VAPID 公鑰（65 位元組、0x04 開頭）
+    const opts = await page.evaluate(() => window.__pushOpts);
+    assert.deepEqual(opts, { userVisibleOnly: true, keyLen: 65, firstByte: 4 });
+    // 後端存了訂閱（含裝置名稱、時間），裝了每小時排程
+    const subs = be.call('pushInfo').data.subscriptions;
+    assert.equal(subs.length, 1); assert.equal(subs[0].hour, 20); assert.equal(subs[0].label, '測試手機');
+    assert.ok(be.state.triggers.some((t) => t.getHandlerFunction() === 'pushJob'));
+    // 裝置摘要碼與後端網址放進 Cache Storage 給 service worker 用
+    const meta = await page.evaluate(async () => { const c = await caches.open('fin-push'); const t = await c.match('./push-token'); const u = await c.match('./push-api'); return { token: t ? (await t.text()).length : 0, api: u ? await u.text() : '' }; });
+    assert.equal(meta.token, 48); assert.ok(meta.api.startsWith('http'));
+    assert.equal(await page.locator('[data-testid=push-hour]').inputValue(), '20', '重新整理畫面後仍顯示 20 點');
+    // 改時間
+    await page.selectOption('[data-testid=push-hour]', '7');
+    await page.waitForFunction(() => /每天 7 點/.test(document.querySelector('.toast')?.innerText || ''));
+    assert.equal(be.call('pushInfo').data.subscriptions[0].hour, 7);
+    // 測試推播：後端真的對推播網址送出（模擬推播服務回 201）
+    const sent = [];
+    be.state.urlFetch.handler = (url, o) => { sent.push({ url, o }); return { code: 201, body: '' }; };
+    await page.click('[data-testid=push-test]');
+    await page.waitForFunction(() => /已送出測試通知/.test(document.querySelector('.toast')?.innerText || ''));
+    assert.equal(sent.length, 1); assert.equal(sent[0].url, 'https://fcm.googleapis.com/fcm/send/e2e-sub-1');
+    assert.match(sent[0].o.headers.Authorization, /^vapid t=/);
+    // 關閉：瀏覽器取消登記、後端移除、快取清掉
+    await page.click('[data-testid=push-disable]');
+    await page.waitForFunction(() => /未開啟/.test(document.querySelector('[data-testid=push-status]')?.innerText || ''));
+    assert.equal(be.call('pushInfo').data.subscriptions.length, 0);
+    assert.equal(await page.evaluate(() => window.__pushUnsub), true);
+    assert.equal(await page.evaluate(() => caches.has('fin-push')), false);
+    // 權限被拒：按鈕停用、說明怎麼解
+    await page.evaluate(() => { window.__notifPerm = 'denied'; });
+    await a.tab('home'); await a.tab('settings');
+    await page.waitForFunction(() => /被封鎖/.test(document.querySelector('[data-testid=push-status]')?.innerText || ''));
+    assert.equal(await page.locator('[data-testid=push-enable]').isDisabled(), true);
   });
 });

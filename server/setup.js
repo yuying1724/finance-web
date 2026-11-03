@@ -86,7 +86,7 @@ var FinSetup = (function () {
   }
 
   // 每天兩個排程：早上 7 點 dailyJob（價格＋定期交易＋提醒信）、傍晚 6 點 afternoonPriceJob（只更新價格；櫃買中心當日收盤行情下午 3 點多還沒出來，所以排在 6 點）
-  var JOB_FUNCTIONS = ['dailyJob', 'afternoonPriceJob', 'weeklyBackupJob'];
+  var JOB_FUNCTIONS = ['dailyJob', 'afternoonPriceJob', 'weeklyBackupJob', 'pushJob'];
   function installDailyTrigger() {
     ScriptApp.getProjectTriggers().forEach(function (t) {
       if (JOB_FUNCTIONS.indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
@@ -94,6 +94,7 @@ var FinSetup = (function () {
     ScriptApp.newTrigger('dailyJob').timeBased().everyDays(1).atHour(7).create();
     ScriptApp.newTrigger('afternoonPriceJob').timeBased().everyDays(1).atHour(18).create();
     ScriptApp.newTrigger('weeklyBackupJob').timeBased().onWeekDay(ScriptApp.WeekDay.SUNDAY).atHour(4).create();
+    ScriptApp.newTrigger('pushJob').timeBased().everyHours(1).create(); // 推播通知：每小時檢查一次，到了各裝置設定的時間才推
   }
 
   /** 檢查目前狀態，回傳給選單顯示 */

@@ -3,6 +3,7 @@ import { icon } from '../icons.js';
 import { prefs, state, notify, WEB_VERSION } from '../store.js';
 import * as api from '../api.js';
 import * as bio from '../biometric.js';
+import * as push from '../push.js';
 import { money } from '../fmt.js';
 import { openSheet, toast, errorText, withBusy, confirmDialog } from '../ui.js';
 import { lock } from '../app.js';
@@ -38,6 +39,7 @@ export function renderSettings(root) {
         h('div', { class: 'field', style: { marginTop: '12px' } }, h('span', { class: 'lbl' }, '這台裝置閒置多久要重新登入'), ttlSelect()),
         h('p', { class: 'muted small' }, '只在這台裝置生效；有在用就會一直延長。共用的電腦建議選短一點；手機有指紋鎖定，可以選長一點。'),
         h('p', { class: 'muted small', style: { marginBottom: 0 } }, `這台裝置：${d.device || '（未命名）'}。要新增或撤銷裝置，請在試算表的「財務系統」選單操作。`)),
+      pushCard(),
       h('div', { class: 'card' }, h('h2', null, '資料'),
         h('div', { class: 'row-flex wrap' },
           d.sheetUrl ? h('a', { class: 'btn btn-sm', href: d.sheetUrl, target: '_blank', rel: 'noopener noreferrer' }, icon('external'), '開啟試算表') : null,
@@ -130,6 +132,64 @@ function openEnableBio() {
     h('p', { class: 'muted small' }, '只在這台裝置生效。按「驗證並啟用」後手機會跳指紋／臉部驗證；PIN 會用驗證通過才拿得到的金鑰加密後存在這台裝置，沒有通過驗證解不開。之後登入時驗指紋就好，PIN 照舊可以用。'),
     h('label', { class: 'field' }, h('span', { class: 'lbl' }, '目前的 PIN'), pinInput)),
     footer: [h('button', { class: 'btn', type: 'button', onclick: () => sheet.close() }, '取消'), go] });
+}
+
+// ---------- 推播通知（每支手機自己開；每天在設定的時間收到一則待辦摘要，沒事不推） ----------
+let pushState = { loaded: false, loading: false, st: null };
+// 每次畫設定頁都重新查一次（權限可能在瀏覽器設定裡改了）；查到的跟上次一樣就不重畫，避免一直循環
+function reloadPush() {
+  if (pushState.loading) return;
+  pushState.loading = true;
+  push.status().then((st) => {
+    const changed = JSON.stringify(st) !== JSON.stringify(pushState.st);
+    pushState = { loaded: true, loading: false, st };
+    if (changed) notify();
+  }).catch(() => { pushState.loading = false; });
+}
+function pushCard() {
+  if (!push.isSupported()) {
+    return h('div', { class: 'card', 'data-testid': 'push-card' }, h('h2', null, '通知'),
+      h('p', { class: 'muted small', style: { margin: 0 } }, '這個瀏覽器不支援推播通知。手機請用 Chrome 開啟網址後「加到主畫面」安裝成 App，再到這裡開啟。'));
+  }
+  reloadPush();
+  const st = pushState.st;
+  const hourSel = (cur, onchange) => h('select', { 'aria-label': '每天幾點推播', 'data-testid': 'push-hour', onchange }, push.HOURS.map((hh) => h('option', { value: String(hh), selected: hh === cur }, `${hh}:00 ～ ${hh}:59`)));
+  let body;
+  if (!st) body = h('p', { class: 'muted small', style: { margin: 0 } }, '檢查中…');
+  else if (st.enabled) {
+    const sel = hourSel(st.hour, async () => {
+      try { const hr = await push.setHour(Number(sel.value)); toast(`已改成每天 ${hr} 點左右推播`); reloadPush(); }
+      catch (e) { toast(errorText(e), { kind: 'bad' }); reloadPush(); }
+    });
+    body = h('div', null,
+      h('div', { class: 'bio-status', 'data-testid': 'push-status' }, icon('bell'), h('span', { class: 'grow small' }, '推播通知：已開啟（這支裝置）'),
+        h('button', { class: 'btn btn-sm', 'data-testid': 'push-disable', onclick: async (e) => { await withBusy(e.currentTarget, async () => { await push.disable(); toast('已關閉推播通知'); reloadPush(); }); } }, '關閉')),
+      h('div', { class: 'relock-row' }, h('span', { class: 'grow small' }, '每天推播的時間'), sel),
+      h('div', { class: 'row-flex wrap', style: { marginTop: '8px' } },
+        h('button', { class: 'btn btn-sm', 'data-testid': 'push-test', onclick: async (e) => {
+          await withBusy(e.currentTarget, async () => {
+            try { const r = await push.sendTest(); toast(r.summary && r.summary.count ? `已送出測試通知（${r.summary.title}）` : '已送出測試通知（今天沒有待辦，內容會顯示「今天沒有待辦」）'); }
+            catch (err) { toast(errorText(err), { kind: 'bad' }); reloadPush(); }
+          });
+        } }, '發送測試通知')),
+      h('p', { class: 'muted small', style: { margin: '6px 0 0' } }, '每天在這個時段檢查一次：有 7 天內可能不夠扣款的帳戶、7 天內到期的卡費、到期的待確認或明天要交割，才會推一則；沒事就不推。點通知會打開「待辦」。'));
+  } else {
+    const sel = hourSel(st.hour, () => {});
+    body = h('div', null,
+      h('div', { class: 'bio-status', 'data-testid': 'push-status' }, icon('bell'), h('span', { class: 'grow small' }, st.permission === 'denied' ? '推播通知：這個網站的通知被封鎖了，請到瀏覽器的網站設定允許通知後再開啟' : '推播通知：未開啟'),
+        h('button', { class: 'btn btn-sm btn-primary', 'data-testid': 'push-enable', disabled: st.permission === 'denied', onclick: async (e) => {
+          await withBusy(e.currentTarget, async () => {
+            try {
+              const r = await push.enable(Number(sel.value));
+              toast(r.trigger === false ? '已開啟，但後端沒辦法自動安裝排程：請到試算表「財務系統」選單重新執行「安裝排程」' : `已開啟，每天 ${r.hour} 點左右會收到待辦提醒`);
+            } catch (err) { toast(err && err.code ? errorText(err) : (err && err.message) || String(err), { kind: 'bad' }); }
+            reloadPush();
+          });
+        } }, '開啟')),
+      h('div', { class: 'relock-row' }, h('span', { class: 'grow small' }, '每天推播的時間'), sel),
+      h('p', { class: 'muted small', style: { margin: '6px 0 0' } }, '開啟後，每天在這個時段有待辦（不夠扣款、卡費到期、待確認、交割）才會推一則通知到這支裝置。只在這支裝置生效；換手機要重新開啟。'));
+  }
+  return h('div', { class: 'card', 'data-testid': 'push-card' }, h('h2', null, '通知'), body);
 }
 
 // ---------- 備份（後端每週日清晨自動備份整份試算表到雲端硬碟；這裡顯示上次備份、可以手動備份） ----------
