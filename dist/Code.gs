@@ -149,7 +149,7 @@ var FinSchema = (function () {
     ENUMS: ENUMS, ENABLED_TX_TYPES: ENABLED_TX_TYPES, LIABILITY_TYPES: LIABILITY_TYPES, TABLES: TABLES,
     OPTION_LISTS: OPTION_LISTS, OPTIONS_SHEET: OPTIONS_SHEET, SHEET_ORDER: SHEET_ORDER, headers: headers, colOf: colOf,
     DB_VERSION: 1,
-    APP_VERSION: '0.9.78',
+    APP_VERSION: '0.9.79',
   };
   return api;
 })();
@@ -2764,6 +2764,301 @@ var FinMail = (function () {
   };
 })();
 
+// ==================== server/webpush.js ====================
+/**
+ * 網頁推播（Web Push）用的 VAPID 簽章（RFC 8292）。
+ * Apps Script 沒有 WebCrypto，所以 P-256 橢圓曲線與 ECDSA 用 BigInt 自己算（V8 執行環境支援）；
+ * HMAC / SHA-256 用 Utilities。簽章用 RFC 6979 的「決定性 k」，不需要亂數來源。
+ * 推播本身不帶內容（省掉 RFC 8291 的加密）：手機收到推播後由 service worker 自己向後端拿當天的待辦摘要。
+ * 金鑰只產生一次，存在 Script Properties（VAPID_KEYS）；換金鑰的話所有裝置都要重新訂閱。
+ */
+var FinWebPush = (function () {
+  var P = BigInt('0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF');
+  var A = P - BigInt(3);
+  var B = BigInt('0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B');
+  var N = BigInt('0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551');
+  var GX = BigInt('0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296');
+  var GY = BigInt('0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5');
+  var ZERO = BigInt(0), ONE = BigInt(1), TWO = BigInt(2), THREE = BigInt(3), FOUR = BigInt(4), EIGHT = BigInt(8);
+  var KEYS_PROP = 'VAPID_KEYS';
+
+  // ---------- 位元組／編碼 ----------
+  function mod(a, m) { var r = a % m; return r < ZERO ? r + m : r; }
+  function modPow(b, e, m) {
+    var r = ONE; b = mod(b, m);
+    while (e > ZERO) { if (e & ONE) r = (r * b) % m; e >>= ONE; b = (b * b) % m; }
+    return r;
+  }
+  function modInv(a, m) { return modPow(mod(a, m), m - TWO, m); } // m 是質數（費馬小定理）
+  function bytesToBig(bytes) { var h = ''; for (var i = 0; i < bytes.length; i++) { var b = bytes[i] & 0xff; h += (b < 16 ? '0' : '') + b.toString(16); } return BigInt('0x' + (h || '0')); }
+  function bigToBytes(x, len) {
+    var h = x.toString(16); while (h.length < len * 2) h = '0' + h;
+    var out = []; for (var i = 0; i < len; i++) out.push(parseInt(h.substr(i * 2, 2), 16));
+    return out;
+  }
+  function signed(bytes) { return bytes.map(function (b) { b = b & 0xff; return b > 127 ? b - 256 : b; }); } // Apps Script 的 Byte[] 是有號的
+  function unsigned(bytes) { var out = []; for (var i = 0; i < bytes.length; i++) out.push(bytes[i] & 0xff); return out; }
+  function utf8(str) { return unsigned(Utilities.newBlob(str).getBytes()); }
+  function sha256(bytes) { return unsigned(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, signed(bytes))); }
+  function hmac(key, msg) { return unsigned(Utilities.computeHmacSha256Signature(signed(msg), signed(key))); }
+  function b64url(bytes) { return Utilities.base64EncodeWebSafe(signed(bytes)).replace(/=+$/, ''); }
+  function b64urlDecode(str) { var s = String(str || '').replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return unsigned(Utilities.base64Decode(s)); }
+  function hex(bytes) { var h = ''; for (var i = 0; i < bytes.length; i++) { var b = bytes[i] & 0xff; h += (b < 16 ? '0' : '') + b.toString(16); } return h; }
+  function fromHex(h) { var out = []; for (var i = 0; i < h.length; i += 2) out.push(parseInt(h.substr(i, 2), 16)); return out; }
+
+  // ---------- P-256 點運算（Jacobian 座標，最後才做一次反元素）----------
+  function jDouble(p) {
+    if (p[2] === ZERO) return p;
+    var X = p[0], Y = p[1], Z = p[2];
+    var S = mod(FOUR * X * Y * Y, P);
+    var Z2 = Z * Z, M = mod(THREE * X * X + A * Z2 * Z2, P);
+    var X2 = mod(M * M - TWO * S, P);
+    var Y2 = mod(M * (S - X2) - EIGHT * Y * Y * Y * Y, P);
+    var Z3 = mod(TWO * Y * Z, P);
+    return [X2, Y2, Z3];
+  }
+  function jAdd(p, q) {
+    if (p[2] === ZERO) return q;
+    if (q[2] === ZERO) return p;
+    var Z1Z1 = p[2] * p[2], Z2Z2 = q[2] * q[2];
+    var U1 = mod(p[0] * Z2Z2, P), U2 = mod(q[0] * Z1Z1, P);
+    var S1 = mod(p[1] * q[2] * Z2Z2, P), S2 = mod(q[1] * p[2] * Z1Z1, P);
+    if (U1 === U2) { if (S1 !== S2) return [ZERO, ONE, ZERO]; return jDouble(p); }
+    var H = mod(U2 - U1, P), R = mod(S2 - S1, P);
+    var HH = H * H, HHH = HH * H;
+    var X3 = mod(R * R - HHH - TWO * U1 * HH, P);
+    var Y3 = mod(R * (U1 * HH - X3) - S1 * HHH, P);
+    var Z3 = mod(H * p[2] * q[2], P);
+    return [X3, Y3, Z3];
+  }
+  function jMul(k, pt) {
+    var r = [ZERO, ONE, ZERO], q = pt;
+    while (k > ZERO) { if (k & ONE) r = jAdd(r, q); q = jDouble(q); k >>= ONE; }
+    return r;
+  }
+  function toAffine(p) {
+    if (p[2] === ZERO) return null;
+    var zi = modInv(p[2], P), zi2 = zi * zi;
+    return { x: mod(p[0] * zi2, P), y: mod(p[1] * zi2 * zi, P) };
+  }
+  function pubFromPriv(d) { return toAffine(jMul(d, [GX, GY, ONE])); }
+
+  // ---------- ECDSA（RFC 6979 決定性 k）----------
+  function deterministicK(d, h1) {
+    var x = bigToBytes(d, 32);
+    var V = [], K = [];
+    for (var i = 0; i < 32; i++) { V.push(1); K.push(0); }
+    K = hmac(K, V.concat([0], x, h1)); V = hmac(K, V);
+    K = hmac(K, V.concat([1], x, h1)); V = hmac(K, V);
+    for (var tries = 0; tries < 100; tries++) {
+      V = hmac(K, V);
+      var k = bytesToBig(V);
+      if (k >= ONE && k < N) return k;
+      K = hmac(K, V.concat([0])); V = hmac(K, V);
+    }
+    throw new Error('無法產生簽章用的 k');
+  }
+  /** 回傳 64 位元組 r‖s（JWT ES256 用的格式） */
+  function sign(msgBytes, dHex) {
+    var d = BigInt('0x' + dHex);
+    var h1 = sha256(msgBytes);
+    var z = bytesToBig(h1);
+    for (var attempt = 0; attempt < 10; attempt++) {
+      var k = deterministicK(d, attempt ? sha256(h1.concat([attempt])) : h1);
+      var pt = toAffine(jMul(k, [GX, GY, ONE]));
+      var r = mod(pt.x, N);
+      if (r === ZERO) continue;
+      var s = mod(modInv(k, N) * (z + r * d), N);
+      if (s === ZERO) continue;
+      if (s > N / TWO) s = N - s; // 低 s，各家驗證器都接受
+      return bigToBytes(r, 32).concat(bigToBytes(s, 32));
+    }
+    throw new Error('簽章失敗');
+  }
+
+  // ---------- VAPID 金鑰 ----------
+  function generateKeys() {
+    // 熵：幾個 UUID（Java SecureRandom）＋時間，雜湊後取 256 位元；再縮到 [1, n-1]
+    var seed = Utilities.getUuid() + Utilities.getUuid() + Utilities.getUuid() + Utilities.getUuid() + Date.now();
+    var d = mod(bytesToBig(sha256(utf8(seed))), N - ONE) + ONE;
+    var pub = pubFromPriv(d);
+    return { d: hex(bigToBytes(d, 32)), x: hex(bigToBytes(pub.x, 32)), y: hex(bigToBytes(pub.y, 32)) };
+  }
+  function loadKeys() {
+    var props = PropertiesService.getScriptProperties();
+    var raw = props.getProperty(KEYS_PROP);
+    if (raw) { try { var k = JSON.parse(raw); if (k && k.d && k.x && k.y) return k; } catch (e) { /* 重新產生 */ } }
+    var keys = generateKeys();
+    props.setProperty(KEYS_PROP, JSON.stringify(keys));
+    return keys;
+  }
+  /** 給前端 pushManager.subscribe 用的 applicationServerKey（未壓縮公鑰 65 位元組，base64url） */
+  function publicKey(keys) { keys = keys || loadKeys(); return b64url([4].concat(fromHex(keys.x), fromHex(keys.y))); }
+
+  // ---------- VAPID 授權標頭 ----------
+  function originOf(url) { var m = /^(https?:\/\/[^/]+)/.exec(String(url || '')); return m ? m[1] : ''; }
+  function subject() {
+    try { var email = Session.getEffectiveUser().getEmail(); if (email) return 'mailto:' + email; } catch (e) { /* 沒有權限就用網址 */ }
+    return 'https://github.com/finance-web';
+  }
+  function jwt(audience, nowMs, keys) {
+    keys = keys || loadKeys();
+    var header = b64url(utf8(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+    var claims = b64url(utf8(JSON.stringify({ aud: audience, exp: Math.floor(nowMs / 1000) + 12 * 3600, sub: subject() })));
+    var signingInput = header + '.' + claims;
+    return signingInput + '.' + b64url(sign(utf8(signingInput), keys.d));
+  }
+  function authorization(endpoint, nowMs, keys) {
+    keys = keys || loadKeys();
+    return 'vapid t=' + jwt(originOf(endpoint), nowMs, keys) + ', k=' + publicKey(keys);
+  }
+
+  /**
+   * 送一則「沒有內容」的推播（手機端會自己去拿摘要）。回傳 { code, ok, gone }：gone＝訂閱已失效（404／410），呼叫端應移除。
+   * 需要 appsscript.json 的 script.external_request 權限。
+   */
+  function send(subscription, nowMs, opts) {
+    opts = opts || {};
+    var res = UrlFetchApp.fetch(subscription.endpoint, {
+      method: 'post', payload: '', muteHttpExceptions: true,
+      headers: { Authorization: authorization(subscription.endpoint, nowMs), TTL: String(opts.ttl || 86400), Urgency: opts.urgency || 'normal' },
+    });
+    var code = res.getResponseCode();
+    return { code: code, ok: code >= 200 && code < 300, gone: code === 404 || code === 410, body: code >= 300 ? String(res.getContentText() || '').slice(0, 200) : '' };
+  }
+
+  return { sign: sign, pubFromPriv: pubFromPriv, generateKeys: generateKeys, loadKeys: loadKeys, publicKey: publicKey, jwt: jwt, authorization: authorization, send: send,
+    b64url: b64url, b64urlDecode: b64urlDecode, sha256: sha256, utf8: utf8, hex: hex, bigToBytes: bigToBytes, KEYS_PROP: KEYS_PROP };
+})();
+
+// ==================== server/push.js ====================
+/**
+ * 推播通知的訂閱管理與每小時排程。
+ *  - 訂閱（每支手機一筆：推播網址、金鑰、要推播的時間、裝置摘要碼的雜湊）存在 Script Properties（PUSH_SUBS），不進試算表。
+ *  - 每小時排程 pushJob：到了訂閱設定的「幾點」就算一次當天的待辦摘要，有事才推播（一天最多一則）；推播失效（404／410）就停用該訂閱。
+ *  - 推播本身沒有內容：手機的 service worker 收到後拿「裝置摘要碼」向後端（pushSummary）取摘要，再顯示通知。
+ */
+var FinPush = (function () {
+  var SUBS_PROP = 'PUSH_SUBS';
+  var MAX_SUBS = 10;
+  var DEFAULT_HOUR = 8;
+  var TZ = 'Asia/Taipei';
+
+  function props() { return PropertiesService.getScriptProperties(); }
+  function load() {
+    var raw = props().getProperty(SUBS_PROP);
+    if (!raw) return [];
+    try { var list = JSON.parse(raw); return Array.isArray(list) ? list : []; } catch (e) { return []; }
+  }
+  function save(list) { props().setProperty(SUBS_PROP, JSON.stringify(list)); }
+  function toHex(bytes) { var out = ''; for (var i = 0; i < bytes.length; i++) { var b = bytes[i] & 0xff; out += (b < 16 ? '0' : '') + b.toString(16); } return out; }
+  function sha256Hex(str) { return toHex(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, str)); }
+  function randomHex(n) { var out = ''; while (out.length < n) out += Utilities.getUuid().replace(/-/g, ''); return out.slice(0, n); }
+  function validHour(h) { h = Number(h); return isFinite(h) && h >= 0 && h <= 23 && Math.floor(h) === h ? h : DEFAULT_HOUR; }
+  function pub(s) { return { id: s.id, label: s.label, hour: s.hour, createdAt: s.createdAt, lastDate: s.lastDate || '', lastCode: s.lastCode || null, active: s.active !== false, deviceId: s.deviceId || '' }; }
+
+  /** 新增（或更新同一個推播網址的）訂閱；回傳給前端的 token 只會出現這一次，後端只存雜湊 */
+  function subscribe(p, env) {
+    var endpoint = String(p.endpoint || '').trim();
+    var keys = p.keys && typeof p.keys === 'object' ? p.keys : {};
+    if (!/^https:\/\//.test(endpoint) || endpoint.length > 1000) throw FinFail('VALIDATION', '推播網址不正確');
+    if (!keys.p256dh || !keys.auth) throw FinFail('VALIDATION', '缺少推播金鑰');
+    var list = load();
+    var token = randomHex(48);
+    var now = FinDates.timestamp(env.now);
+    var existing = list.filter(function (s) { return s.endpoint === endpoint; })[0];
+    var sub = existing || { id: 'P' + randomHex(8), createdAt: now };
+    sub.endpoint = endpoint; sub.p256dh = String(keys.p256dh).slice(0, 200); sub.auth = String(keys.auth).slice(0, 100);
+    sub.label = String(p.label || env.device || '').slice(0, 40);
+    sub.deviceId = env.session ? env.session.deviceId || '' : '';
+    sub.hour = validHour(p.hour);
+    sub.tokenHash = sha256Hex(token);
+    sub.active = true; sub.fails = 0; sub.updatedAt = now;
+    if (!existing) {
+      if (list.length >= MAX_SUBS) throw FinFail('VALIDATION', '推播裝置最多 ' + MAX_SUBS + ' 個，請先移除用不到的');
+      list.push(sub);
+    }
+    save(list);
+    var trigger = ensureTrigger();
+    return { id: sub.id, hour: sub.hour, token: token, trigger: trigger };
+  }
+
+  function update(p) {
+    var list = load();
+    var sub = list.filter(function (s) { return s.id === String(p.id || ''); })[0];
+    if (!sub) throw FinFail('NOT_FOUND', '找不到這個推播訂閱（請重新開啟通知）');
+    if (p.hour !== undefined) sub.hour = validHour(p.hour);
+    if (p.label !== undefined) sub.label = String(p.label || '').slice(0, 40);
+    save(list);
+    return pub(sub);
+  }
+
+  function unsubscribe(p) {
+    var id = String(p.id || ''), endpoint = String(p.endpoint || '');
+    var list = load();
+    var next = list.filter(function (s) { return !(s.id === id || (endpoint && s.endpoint === endpoint)); });
+    save(next);
+    return { removed: list.length - next.length };
+  }
+
+  function listAll() { return load().map(pub); }
+
+  function byToken(token) {
+    if (!token) return null;
+    var h = sha256Hex(String(token));
+    return load().filter(function (s) { return s.tokenHash === h; })[0] || null;
+  }
+
+  /** 每小時排程：確保有裝（第一次訂閱時從網頁端呼叫；失敗就回傳 false，讓前端提醒去試算表選單安裝） */
+  function ensureTrigger() {
+    try {
+      var has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'pushJob'; });
+      if (!has) ScriptApp.newTrigger('pushJob').timeBased().everyHours(1).create();
+      return true;
+    } catch (e) {
+      try { Logger.log('安裝推播排程失敗：' + (e && e.message)); } catch (x) { /* ignore */ }
+      return false;
+    }
+  }
+
+  /** 送給某個訂閱（測試按鈕／排程共用）；回傳送出的結果並更新訂閱狀態 */
+  function sendTo(sub, nowMs, list) {
+    var r;
+    try { r = FinWebPush.send(sub, nowMs); }
+    catch (e) { r = { code: 0, ok: false, gone: false, body: String(e && e.message || e).slice(0, 200) }; }
+    sub.lastCode = r.code; sub.lastAt = FinDates.timestamp(nowMs);
+    if (r.ok) sub.fails = 0; else sub.fails = (sub.fails || 0) + 1;
+    if (r.gone) sub.active = false;
+    if (list) save(list);
+    return r;
+  }
+
+  function hourOf(nowMs) { return Number(Utilities.formatDate(new Date(nowMs), TZ, 'HH')); }
+
+  /** 每小時排程進入點：到了各訂閱設定的時間就推（一天一次），沒有待辦就不推 */
+  function runHourly(nowMs) {
+    var list = load();
+    if (!list.length) return { checked: 0, sent: 0 };
+    var hour = hourOf(nowMs), today = FinDates.today(nowMs);
+    var due = list.filter(function (s) { return s.active !== false && Number(s.hour) === hour && s.lastDate !== today; });
+    if (!due.length) return { checked: list.length, sent: 0 };
+    var summary = null, sent = 0;
+    try { summary = FinApi.pushSummary(FinApi.loadContext(nowMs)); }
+    catch (e) { try { Logger.log('推播摘要失敗：' + (e && e.stack ? e.stack : e)); } catch (x) { /* ignore */ } return { checked: list.length, sent: 0, error: String(e && e.message) }; }
+    due.forEach(function (s) {
+      s.lastDate = today; // 一天只試一次
+      if (!summary.count) { s.lastCode = 'skip'; return; }
+      var r = sendTo(s, nowMs, null);
+      if (r.ok) sent++;
+    });
+    save(list);
+    return { checked: list.length, due: due.length, sent: sent, count: summary.count };
+  }
+
+  return { subscribe: subscribe, update: update, unsubscribe: unsubscribe, listAll: listAll, byToken: byToken, sendTo: sendTo, runHourly: runHourly,
+    ensureTrigger: ensureTrigger, load: load, save: save, DEFAULT_HOUR: DEFAULT_HOUR, SUBS_PROP: SUBS_PROP };
+})();
+
 // ==================== server/api.js ====================
 /**
  * API：所有請求走 POST { action, params, session }；回應 { ok, data, session? } 或 { ok:false, error:{code,message,details?} }。
@@ -4809,6 +5104,72 @@ var FinApi = (function () {
       }) };
   }
 
+  // ---------- 推播通知 ----------
+  function fmtAmt(n, symbol) {
+    var v = Math.round(Number(n) || 0);
+    var str = String(Math.abs(v)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return (v < 0 ? '-' : '') + (symbol && symbol !== 'TWD' ? symbol + ' ' : 'NT$') + str;
+  }
+  function mdOf(d) { return d ? Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10)) : ''; }
+  /**
+   * 推播用的待辦摘要（跟待辦頁「現在要處理」同一套判斷）：7 天內可能不夠扣款的帳戶、已逾期或 7 天內到期的信用卡帳單、
+   * 今天（或已過期）的待確認、明天要交割的款項。count＝件數（0 就不推播）；title／body 是通知的標題與內文（最多 4 行）。
+   */
+  function pushSummary(c) {
+    var calc = computeAll(c);
+    var cardOv = cardOverview(c, c.today);
+    var soonEnd = FinDates.addDays(c.today, 7);
+    var lines = [], count = 0;
+    var alert = cashAlert(cashflow(c, 30, cardOv, calc));
+    alert.short.filter(function (a) { return a.shortDate <= soonEnd; }).sort(function (a, b) { return a.shortDate < b.shortDate ? -1 : 1; }).forEach(function (a) {
+      count++; lines.push(mdOf(a.shortDate) + ' ' + a.name + ' 可能不夠扣，差 ' + fmtAmt(a.shortfall, a.symbol));
+    });
+    cardOv.items.filter(function (x) { return x.hasSettings && x.statementAmountDue > 0 && !x.dueLikelyNextPeriod && (x.overdue || (x.dueInDays !== null && x.dueInDays !== undefined && x.dueInDays <= 7)); })
+      .sort(function (a, b) { return a.dueDate < b.dueDate ? -1 : 1; }).forEach(function (x) {
+        count++; lines.push((x.overdue ? '已逾期 ' : mdOf(x.dueDate) + ' ') + x.name + ' 卡費 ' + fmtAmt(x.statementAmountDue, x.symbol));
+      });
+    var pend = c.txRows.filter(function (t) { return t.status === '待確認' && t.date <= c.today; });
+    if (pend.length) {
+      var tplById = mapBy(c.recurringRows, 'id');
+      count += pend.length;
+      lines.push('待確認 ' + pend.length + ' 筆' + (pend.length <= 2 ? '：' + pend.map(function (t) { var tpl = tplById[t.recurringId]; return tpl ? tpl.name : (t.type === '股息' ? '股息 ' + t.relatedSymbol : t.type); }).join('、') : ''));
+    }
+    var tomorrow = FinDates.addDays(c.today, 1);
+    settleSoon(c, calc).filter(function (g) { return g.date <= tomorrow && g.net < 0; }).forEach(function (g) {
+      count++; lines.push((g.date === c.today ? '今天' : '明天') + ' ' + g.accountName + ' 交割 ' + fmtAmt(-g.net, g.symbol));
+    });
+    var title = count ? '待辦提醒：' + count + ' 件' : '今天沒有待辦';
+    var body = lines.slice(0, 4).join('\n') + (lines.length > 4 ? '\n…還有 ' + (lines.length - 4) + ' 項' : '');
+    return { count: count, title: title, body: body, lines: lines, today: c.today };
+  }
+
+  /** 推播：前端 pushManager.subscribe 需要的公鑰，和這個帳號目前訂閱的裝置 */
+  H.pushInfo = { fn: function () { return { publicKey: FinWebPush.publicKey(), subscriptions: FinPush.listAll(), defaultHour: FinPush.DEFAULT_HOUR }; } };
+  H.pushSubscribe = { fn: function (p, env) { var r = FinPush.subscribe(p, env); FinRepo.audit('新增', 'push', r.id, '推播訂閱：' + (p.label || env.device || ''), env.device); return r; } };
+  H.pushUpdate = { fn: function (p) { return FinPush.update(p); } };
+  H.pushUnsubscribe = { fn: function (p, env) { var r = FinPush.unsubscribe(p); if (r.removed) FinRepo.audit('刪除', 'push', String(p.id || ''), '取消推播訂閱', env.device); return r; } };
+  /** 立刻推一則（測試用）：不管時間、也不管有沒有待辦 */
+  H.pushTest = {
+    fn: function (p, env) {
+      var list = FinPush.load();
+      var sub = list.filter(function (s) { return s.id === String(p.id || ''); })[0];
+      if (!sub) throw FinFail('NOT_FOUND', '找不到這個推播訂閱（請重新開啟通知）');
+      var r = FinPush.sendTo(sub, env.now, list);
+      if (!r.ok) throw FinFail('PUSH_FAILED', '推播送出失敗（' + (r.code || '連線錯誤') + '）' + (r.gone ? '：這支手機的訂閱已失效，請關閉後重新開啟通知' : r.body ? '：' + r.body : ''));
+      return { code: r.code, summary: pushSummary(loadContext(env.now)) };
+    },
+  };
+  /** 手機的 service worker 收到推播後來拿摘要：用訂閱時發給它的裝置摘要碼，不用登入 */
+  H.pushSummary = {
+    auth: false,
+    fn: function (p, env) {
+      var sub = FinPush.byToken(p.token);
+      if (!sub || sub.active === false) throw FinFail('AUTH_FAILED', '推播裝置碼無效，請重新開啟通知');
+      var s = pushSummary(loadContext(env.now));
+      return { title: s.title, body: s.body, count: s.count, today: s.today };
+    },
+  };
+
   /** 已實現分析：from／to 不填＝全部 */
   H.realizedReport = {
     fn: function (p, env) {
@@ -5632,7 +5993,7 @@ var FinApi = (function () {
     }
   }
 
-  return { handle: handle, actions: Object.keys(H), loadContext: loadContext, computeAll: computeAll, installmentSchedules: installmentSchedules, cashflow: cashflow };
+  return { handle: handle, actions: Object.keys(H), loadContext: loadContext, computeAll: computeAll, installmentSchedules: installmentSchedules, cashflow: cashflow, pushSummary: pushSummary };
 })();
 
 // ==================== server/dividends.js ====================
@@ -6303,7 +6664,7 @@ var FinSetup = (function () {
   }
 
   // 每天兩個排程：早上 7 點 dailyJob（價格＋定期交易＋提醒信）、傍晚 6 點 afternoonPriceJob（只更新價格；櫃買中心當日收盤行情下午 3 點多還沒出來，所以排在 6 點）
-  var JOB_FUNCTIONS = ['dailyJob', 'afternoonPriceJob', 'weeklyBackupJob'];
+  var JOB_FUNCTIONS = ['dailyJob', 'afternoonPriceJob', 'weeklyBackupJob', 'pushJob'];
   function installDailyTrigger() {
     ScriptApp.getProjectTriggers().forEach(function (t) {
       if (JOB_FUNCTIONS.indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
@@ -6311,6 +6672,7 @@ var FinSetup = (function () {
     ScriptApp.newTrigger('dailyJob').timeBased().everyDays(1).atHour(7).create();
     ScriptApp.newTrigger('afternoonPriceJob').timeBased().everyDays(1).atHour(18).create();
     ScriptApp.newTrigger('weeklyBackupJob').timeBased().onWeekDay(ScriptApp.WeekDay.SUNDAY).atHour(4).create();
+    ScriptApp.newTrigger('pushJob').timeBased().everyHours(1).create(); // 推播通知：每小時檢查一次，到了各裝置設定的時間才推
   }
 
   /** 檢查目前狀態，回傳給選單顯示 */
@@ -6872,6 +7234,11 @@ function dailyJob() {
 function afternoonPriceJob() {
   FinJobs.refreshPrices();
   try { FinMaint.snapshot(FinClock.now()); } catch (e) { try { Logger.log('淨資產快照失敗：' + (e && e.stack ? e.stack : e)); } catch (x) { /* ignore */ } }
+}
+
+/** 每小時：到了各支手機設定的時間，有待辦就推播通知（詳見 FinPush） */
+function pushJob() {
+  try { FinPush.runHourly(FinClock.now()); } catch (e) { try { Logger.log('推播排程失敗：' + (e && e.stack ? e.stack : e)); } catch (x) { /* ignore */ } }
 }
 
 /** 每週日清晨：備份整份試算表到雲端硬碟 */

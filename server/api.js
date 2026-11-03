@@ -2042,6 +2042,72 @@ var FinApi = (function () {
       }) };
   }
 
+  // ---------- 推播通知 ----------
+  function fmtAmt(n, symbol) {
+    var v = Math.round(Number(n) || 0);
+    var str = String(Math.abs(v)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return (v < 0 ? '-' : '') + (symbol && symbol !== 'TWD' ? symbol + ' ' : 'NT$') + str;
+  }
+  function mdOf(d) { return d ? Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10)) : ''; }
+  /**
+   * 推播用的待辦摘要（跟待辦頁「現在要處理」同一套判斷）：7 天內可能不夠扣款的帳戶、已逾期或 7 天內到期的信用卡帳單、
+   * 今天（或已過期）的待確認、明天要交割的款項。count＝件數（0 就不推播）；title／body 是通知的標題與內文（最多 4 行）。
+   */
+  function pushSummary(c) {
+    var calc = computeAll(c);
+    var cardOv = cardOverview(c, c.today);
+    var soonEnd = FinDates.addDays(c.today, 7);
+    var lines = [], count = 0;
+    var alert = cashAlert(cashflow(c, 30, cardOv, calc));
+    alert.short.filter(function (a) { return a.shortDate <= soonEnd; }).sort(function (a, b) { return a.shortDate < b.shortDate ? -1 : 1; }).forEach(function (a) {
+      count++; lines.push(mdOf(a.shortDate) + ' ' + a.name + ' 可能不夠扣，差 ' + fmtAmt(a.shortfall, a.symbol));
+    });
+    cardOv.items.filter(function (x) { return x.hasSettings && x.statementAmountDue > 0 && !x.dueLikelyNextPeriod && (x.overdue || (x.dueInDays !== null && x.dueInDays !== undefined && x.dueInDays <= 7)); })
+      .sort(function (a, b) { return a.dueDate < b.dueDate ? -1 : 1; }).forEach(function (x) {
+        count++; lines.push((x.overdue ? '已逾期 ' : mdOf(x.dueDate) + ' ') + x.name + ' 卡費 ' + fmtAmt(x.statementAmountDue, x.symbol));
+      });
+    var pend = c.txRows.filter(function (t) { return t.status === '待確認' && t.date <= c.today; });
+    if (pend.length) {
+      var tplById = mapBy(c.recurringRows, 'id');
+      count += pend.length;
+      lines.push('待確認 ' + pend.length + ' 筆' + (pend.length <= 2 ? '：' + pend.map(function (t) { var tpl = tplById[t.recurringId]; return tpl ? tpl.name : (t.type === '股息' ? '股息 ' + t.relatedSymbol : t.type); }).join('、') : ''));
+    }
+    var tomorrow = FinDates.addDays(c.today, 1);
+    settleSoon(c, calc).filter(function (g) { return g.date <= tomorrow && g.net < 0; }).forEach(function (g) {
+      count++; lines.push((g.date === c.today ? '今天' : '明天') + ' ' + g.accountName + ' 交割 ' + fmtAmt(-g.net, g.symbol));
+    });
+    var title = count ? '待辦提醒：' + count + ' 件' : '今天沒有待辦';
+    var body = lines.slice(0, 4).join('\n') + (lines.length > 4 ? '\n…還有 ' + (lines.length - 4) + ' 項' : '');
+    return { count: count, title: title, body: body, lines: lines, today: c.today };
+  }
+
+  /** 推播：前端 pushManager.subscribe 需要的公鑰，和這個帳號目前訂閱的裝置 */
+  H.pushInfo = { fn: function () { return { publicKey: FinWebPush.publicKey(), subscriptions: FinPush.listAll(), defaultHour: FinPush.DEFAULT_HOUR }; } };
+  H.pushSubscribe = { fn: function (p, env) { var r = FinPush.subscribe(p, env); FinRepo.audit('新增', 'push', r.id, '推播訂閱：' + (p.label || env.device || ''), env.device); return r; } };
+  H.pushUpdate = { fn: function (p) { return FinPush.update(p); } };
+  H.pushUnsubscribe = { fn: function (p, env) { var r = FinPush.unsubscribe(p); if (r.removed) FinRepo.audit('刪除', 'push', String(p.id || ''), '取消推播訂閱', env.device); return r; } };
+  /** 立刻推一則（測試用）：不管時間、也不管有沒有待辦 */
+  H.pushTest = {
+    fn: function (p, env) {
+      var list = FinPush.load();
+      var sub = list.filter(function (s) { return s.id === String(p.id || ''); })[0];
+      if (!sub) throw FinFail('NOT_FOUND', '找不到這個推播訂閱（請重新開啟通知）');
+      var r = FinPush.sendTo(sub, env.now, list);
+      if (!r.ok) throw FinFail('PUSH_FAILED', '推播送出失敗（' + (r.code || '連線錯誤') + '）' + (r.gone ? '：這支手機的訂閱已失效，請關閉後重新開啟通知' : r.body ? '：' + r.body : ''));
+      return { code: r.code, summary: pushSummary(loadContext(env.now)) };
+    },
+  };
+  /** 手機的 service worker 收到推播後來拿摘要：用訂閱時發給它的裝置摘要碼，不用登入 */
+  H.pushSummary = {
+    auth: false,
+    fn: function (p, env) {
+      var sub = FinPush.byToken(p.token);
+      if (!sub || sub.active === false) throw FinFail('AUTH_FAILED', '推播裝置碼無效，請重新開啟通知');
+      var s = pushSummary(loadContext(env.now));
+      return { title: s.title, body: s.body, count: s.count, today: s.today };
+    },
+  };
+
   /** 已實現分析：from／to 不填＝全部 */
   H.realizedReport = {
     fn: function (p, env) {
@@ -2865,5 +2931,5 @@ var FinApi = (function () {
     }
   }
 
-  return { handle: handle, actions: Object.keys(H), loadContext: loadContext, computeAll: computeAll, installmentSchedules: installmentSchedules, cashflow: cashflow };
+  return { handle: handle, actions: Object.keys(H), loadContext: loadContext, computeAll: computeAll, installmentSchedules: installmentSchedules, cashflow: cashflow, pushSummary: pushSummary };
 })();

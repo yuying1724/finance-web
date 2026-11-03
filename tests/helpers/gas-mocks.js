@@ -9,6 +9,8 @@
 const crypto = require('node:crypto');
 
 function toSigned(buf) { return Array.from(buf).map((b) => (b > 127 ? b - 256 : b)); }
+// 字串當 UTF-8；陣列（Apps Script 的 Byte[]，有號）轉成 Buffer
+function asBuf(v) { return Array.isArray(v) ? Buffer.from(v.map((b) => b & 255)) : Buffer.from(String(v), 'utf8'); }
 const TZ_MS = 8 * 3600 * 1000;
 
 class MockRange {
@@ -193,9 +195,14 @@ function createMocks() {
   };
   const Utilities = {
     DigestAlgorithm: { SHA_256: 'SHA_256' },
-    computeDigest: (alg, s) => toSigned(crypto.createHash('sha256').update(String(s), 'utf8').digest()),
-    computeHmacSha256Signature: (msg, key) => toSigned(crypto.createHmac('sha256', String(key)).update(String(msg), 'utf8').digest()),
+    computeDigest: (alg, s) => toSigned(crypto.createHash('sha256').update(asBuf(s)).digest()),
+    computeHmacSha256Signature: (msg, key) => toSigned(crypto.createHmac('sha256', asBuf(key)).update(asBuf(msg)).digest()),
     getUuid: () => crypto.randomUUID(),
+    newBlob: (s) => ({ getBytes: () => toSigned(Buffer.from(String(s), 'utf8')) }),
+    base64Encode: (bytes) => asBuf(bytes).toString('base64'),
+    base64EncodeWebSafe: (bytes) => asBuf(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
+    base64Decode: (str) => toSigned(Buffer.from(String(str), 'base64')),
+    base64DecodeWebSafe: (str) => toSigned(Buffer.from(String(str).replace(/-/g, '+').replace(/_/g, '/'), 'base64')),
     formatDate: (d, tz, pattern) => { const t = new Date(d.getTime() + TZ_MS); const p = (n) => String(n).padStart(2, '0');
       return pattern.replace('yyyy', t.getUTCFullYear()).replace('MM', p(t.getUTCMonth() + 1)).replace('dd', p(t.getUTCDate())).replace('HH', p(t.getUTCHours())).replace('mm', p(t.getUTCMinutes())); },
     sleep: (ms) => { state.sleptMs += ms; },
@@ -210,7 +217,7 @@ function createMocks() {
     deleteTrigger: (t) => { state.triggers = state.triggers.filter((x) => x !== t); },
     newTrigger: (fn) => {
       const spec = { fn };
-      const b = { timeBased: () => b, everyDays: (n) => { spec.days = n; return b; }, atHour: (h) => { spec.hour = h; return b; }, onWeekDay: (d) => { spec.weekDay = d; return b; },
+      const b = { timeBased: () => b, everyDays: (n) => { spec.days = n; return b; }, everyHours: (n) => { spec.hours = n; return b; }, atHour: (h) => { spec.hour = h; return b; }, onWeekDay: (d) => { spec.weekDay = d; return b; },
         create: () => { const t = { getHandlerFunction: () => fn, spec }; state.triggers.push(t); return t; } };
       return b;
     },

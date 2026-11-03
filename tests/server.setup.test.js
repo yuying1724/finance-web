@@ -106,7 +106,7 @@ test('第一次設定精靈：依序初始化、設 PIN、產生裝置授權碼�
   const devs = b.ctx.FinAuth.listDevices();
   assert.equal(devs.length, 1);
   assert.equal(devs[0].name, '我的手機');
-  assert.deepEqual(b.state.triggers.map((t) => t.getHandlerFunction()).sort(), ['afternoonPriceJob', 'dailyJob', 'weeklyBackupJob']);
+  assert.deepEqual(b.state.triggers.map((t) => t.getHandlerFunction()).sort(), ['afternoonPriceJob', 'dailyJob', 'pushJob', 'weeklyBackupJob']);
   const tokenAlert = b.state.ui.log.find((l) => l.kind === 'alert' && l.title.includes('授權碼'));
   assert.match(tokenAlert.msg, /[A-Z2-9]{5}-[A-Z2-9]{5}-[A-Z2-9]{5}-[A-Z2-9]{5}/);
   // 拿畫面上顯示的授權碼實際登入
@@ -129,13 +129,14 @@ test('設定 PIN：太短、全同字元、兩次不一致都會被擋（最多�
   assert.equal(b.ctx.FinAuth.checkPin('135791'), false);
 });
 
-test('排程：重複安裝只會留下早上、傍晚、每週備份各一個；dailyJob 更新價格', () => {
+test('排程：重複安裝只會留下早上、傍晚、每週備份、每小時推播各一個；dailyJob 更新價格', () => {
   const b = loadBackend().setup();
   b.ctx.FinSetup.installDailyTrigger();
   b.ctx.FinSetup.installDailyTrigger();
-  assert.equal(b.state.triggers.length, 3);
+  assert.equal(b.state.triggers.length, 4);
   const byFn = Object.fromEntries(b.state.triggers.map((t) => [t.getHandlerFunction(), t.spec]));
   assert.equal(byFn.dailyJob.hour, 7);
+  assert.equal(byFn.pushJob.hours, 1);
   assert.equal(byFn.afternoonPriceJob.hour, 18);
   assert.equal(byFn.weeklyBackupJob.weekDay, 'SUNDAY');
   assert.equal(byFn.weeklyBackupJob.hour, 4);
