@@ -2043,12 +2043,14 @@ var FinApi = (function () {
   }
 
   // ---------- 推播通知 ----------
+  // 通知一行放不下多少字（手機約 18～20 個全形字），所以金額用「$」、卡名去掉末四碼
   function fmtAmt(n, symbol) {
     var v = Math.round(Number(n) || 0);
     var str = String(Math.abs(v)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-    return (v < 0 ? '-' : '') + (symbol && symbol !== 'TWD' ? symbol + ' ' : 'NT$') + str;
+    return (v < 0 ? '-' : '') + (symbol && symbol !== 'TWD' ? symbol + ' ' : '$') + str;
   }
   function mdOf(d) { return d ? Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10)) : ''; }
+  function shortName(name) { return String(name || '').replace(/\s*[（(]\d{4}[)）]\s*$/, '').trim(); }
   /**
    * 推播用的待辦摘要（跟待辦頁「現在要處理」同一套判斷）：7 天內可能不夠扣款的帳戶、已逾期或 7 天內到期的信用卡帳單、
    * 今天（或已過期）的待確認、明天要交割的款項。count＝件數（0 就不推播）；title／body 是通知的標題與內文（最多 4 行）。
@@ -2060,21 +2062,21 @@ var FinApi = (function () {
     var lines = [], count = 0;
     var alert = cashAlert(cashflow(c, 30, cardOv, calc));
     alert.short.filter(function (a) { return a.shortDate <= soonEnd; }).sort(function (a, b) { return a.shortDate < b.shortDate ? -1 : 1; }).forEach(function (a) {
-      count++; lines.push(mdOf(a.shortDate) + ' ' + a.name + ' 可能不夠扣，差 ' + fmtAmt(a.shortfall, a.symbol));
+      count++; lines.push('⚠ ' + mdOf(a.shortDate) + ' ' + shortName(a.name) + ' 不夠扣，差 ' + fmtAmt(a.shortfall, a.symbol));
     });
     cardOv.items.filter(function (x) { return x.hasSettings && x.statementAmountDue > 0 && !x.dueLikelyNextPeriod && (x.overdue || (x.dueInDays !== null && x.dueInDays !== undefined && x.dueInDays <= 7)); })
       .sort(function (a, b) { return a.dueDate < b.dueDate ? -1 : 1; }).forEach(function (x) {
-        count++; lines.push((x.overdue ? '已逾期 ' : mdOf(x.dueDate) + ' ') + x.name + ' 卡費 ' + fmtAmt(x.statementAmountDue, x.symbol));
+        count++; lines.push(x.overdue ? '⚠ ' + shortName(x.name) + ' 卡費逾期 ' + fmtAmt(x.statementAmountDue, x.symbol) : '• ' + mdOf(x.dueDate) + ' ' + shortName(x.name) + ' 卡費 ' + fmtAmt(x.statementAmountDue, x.symbol));
       });
     var pend = c.txRows.filter(function (t) { return t.status === '待確認' && t.date <= c.today; });
     if (pend.length) {
       var tplById = mapBy(c.recurringRows, 'id');
       count += pend.length;
-      lines.push('待確認 ' + pend.length + ' 筆' + (pend.length <= 2 ? '：' + pend.map(function (t) { var tpl = tplById[t.recurringId]; return tpl ? tpl.name : (t.type === '股息' ? '股息 ' + t.relatedSymbol : t.type); }).join('、') : ''));
+      lines.push('• 待確認 ' + pend.length + ' 筆' + (pend.length <= 2 ? '：' + pend.map(function (t) { var tpl = tplById[t.recurringId]; return tpl ? tpl.name : (t.type === '股息' ? '股息 ' + t.relatedSymbol : t.type); }).join('、') : ''));
     }
     var tomorrow = FinDates.addDays(c.today, 1);
     settleSoon(c, calc).filter(function (g) { return g.date <= tomorrow && g.net < 0; }).forEach(function (g) {
-      count++; lines.push((g.date === c.today ? '今天' : '明天') + ' ' + g.accountName + ' 交割 ' + fmtAmt(-g.net, g.symbol));
+      count++; lines.push('• ' + (g.date === c.today ? '今天' : '明天') + ' ' + shortName(g.accountName) + ' 交割 ' + fmtAmt(-g.net, g.symbol));
     });
     var title = count ? '待辦提醒：' + count + ' 件' : '今天沒有待辦';
     var body = lines.slice(0, 4).join('\n') + (lines.length > 4 ? '\n…還有 ' + (lines.length - 4) + ' 項' : '');
