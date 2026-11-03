@@ -114,10 +114,15 @@ test('待辦摘要：不夠扣款的帳戶、7 天內到期的卡費、今天的
   const s = b.ctx.FinApi.pushSummary(b.ctx.FinApi.loadContext(b.state.clock.now));
   assert.equal(s.count, 4, JSON.stringify(s));
   assert.equal(s.title, '待辦提醒：4 件');
-  assert.match(s.lines[0], /^11\/4 扣款銀行 可能不夠扣，差 NT\$4,200$/);
-  assert.match(s.lines[1], /^11\/5 某某卡 卡費 NT\$3,000$/);
-  assert.match(s.lines[2], /^待確認 1 筆：健身房$/);
-  assert.match(s.lines[3], /^明天 扣款銀行 交割 NT\$2,000$/);
+  assert.match(s.lines[0], /^⚠ 11\/4 扣款銀行 不夠扣，差 \$4,200$/);
+  assert.match(s.lines[1], /^• 11\/5 某某卡 卡費 \$3,000$/);
+  assert.match(s.lines[2], /^• 待確認 1 筆：健身房$/);
+  assert.match(s.lines[3], /^• 明天 扣款銀行 交割 \$2,000$/);
+  // 卡名的末四碼拿掉、逾期的用 ⚠
+  b.state.clock.now = new Date('2026-11-07T09:00:00+08:00').getTime(); b.login();
+  b.call('upsertAccount', { account: { id: card, name: '某某卡(1234)', type: '信用卡', defaultSymbol: 'TWD', institution: '某某卡' }, expectedUpdatedAt: b.call('bootstrap').data.accounts.find((a) => a.id === card).updatedAt });
+  const s2 = b.ctx.FinApi.pushSummary(b.ctx.FinApi.loadContext(b.state.clock.now));
+  assert.ok(s2.lines.some((l) => /^⚠ 某某卡 卡費逾期 \$3,000$/.test(l)), JSON.stringify(s2.lines));
   assert.equal(s.body.split('\n').length, 4);
   // 全新帳本：沒事
   const empty = fresh('2026-11-03');
