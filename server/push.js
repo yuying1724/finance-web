@@ -59,6 +59,17 @@ var FinPush = (function () {
     return pub(sub);
   }
 
+  /** 換一個新的裝置摘要碼（手機的快取被清掉時用）；舊的立刻失效 */
+  function rotateToken(p) {
+    var list = load();
+    var sub = list.filter(function (s) { return s.id === String(p.id || ''); })[0];
+    if (!sub || sub.active === false) throw FinFail('NOT_FOUND', '找不到這個推播訂閱（請重新開啟通知）');
+    var token = randomHex(48);
+    sub.tokenHash = sha256Hex(token);
+    save(list);
+    return { id: sub.id, token: token };
+  }
+
   function unsubscribe(p) {
     var id = String(p.id || ''), endpoint = String(p.endpoint || '');
     var list = load();
@@ -121,6 +132,6 @@ var FinPush = (function () {
     return { checked: list.length, due: due.length, sent: sent, count: summary.count };
   }
 
-  return { subscribe: subscribe, update: update, unsubscribe: unsubscribe, listAll: listAll, byToken: byToken, sendTo: sendTo, runHourly: runHourly,
+  return { subscribe: subscribe, update: update, rotateToken: rotateToken, unsubscribe: unsubscribe, listAll: listAll, byToken: byToken, sendTo: sendTo, runHourly: runHourly,
     ensureTrigger: ensureTrigger, load: load, save: save, DEFAULT_HOUR: DEFAULT_HOUR, SUBS_PROP: SUBS_PROP };
 })();

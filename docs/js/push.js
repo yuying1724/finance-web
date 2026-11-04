@@ -8,7 +8,7 @@ import * as api from './api.js';
 import { prefs, state } from './store.js';
 
 const LS = 'fin.push';
-const PUSH_CACHE = 'fin-push';
+export const PUSH_CACHE = 'fin-push';
 export const DEFAULT_HOUR = 8;
 export const HOURS = [6, 7, 8, 9, 10, 12, 18, 20, 21, 22];
 
@@ -37,6 +37,20 @@ async function putMeta(token) {
   await c.put('./push-api', new Response(new URL(prefs.apiUrl, location.href).href, { headers: { 'Content-Type': 'text/plain' } })); // 存絕對網址（service worker 裡沒有頁面網址可以相對）
 }
 async function clearMeta() { try { await caches.delete(PUSH_CACHE); } catch (e) { /* 忽略 */ } }
+async function hasMeta() {
+  try { const c = await caches.open(PUSH_CACHE); const t = await c.match('./push-token'); const a = await c.match('./push-api'); return !!(t && a); } catch (e) { return false; }
+}
+let repairing = null;
+/** 摘要碼不見了（例如瀏覽器清了快取）：向後端換一個新的放回去，推播才拿得到內容 */
+async function repairMeta(id) {
+  if (repairing) return repairing;
+  repairing = (async () => {
+    try { const r = await api.call('pushRotateToken', { id }); await putMeta(r.token); return true; }
+    catch (e) { return false; }
+    finally { repairing = null; }
+  })();
+  return repairing;
+}
 
 /** 這台裝置目前的狀態：{ supported, permission, enabled, hour, id } */
 export async function status() {
@@ -44,7 +58,9 @@ export async function status() {
   const l = local();
   let sub = null;
   try { const reg = await registration(); sub = reg ? await reg.pushManager.getSubscription() : null; } catch (e) { sub = null; }
-  return { supported: true, permission: permission(), enabled: !!(l && l.id && sub), hour: l && l.hour ? l.hour : DEFAULT_HOUR, id: l ? l.id : '' };
+  const enabled = !!(l && l.id && sub);
+  if (enabled && !(await hasMeta())) await repairMeta(l.id);
+  return { supported: true, permission: permission(), enabled, hour: l && l.hour ? l.hour : DEFAULT_HOUR, id: l ? l.id : '' };
 }
 
 /** 開啟：回傳 { id, hour, trigger }；trigger=false 代表後端沒辦法自己裝排程（要到試算表選單安裝） */

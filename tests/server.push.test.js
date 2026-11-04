@@ -89,6 +89,13 @@ test('訂閱：pushInfo 給公鑰；pushSubscribe 存訂閱（token 只回傳一
   // 驗證
   assert.equal(b.call('pushSubscribe', { endpoint: 'http://x', keys: SUB.keys }).error.code, 'VALIDATION');
   assert.equal(b.call('pushSubscribe', { endpoint: SUB.endpoint, keys: {} }).error.code, 'VALIDATION');
+  // 換摘要碼：舊的失效、新的可用
+  const tok1 = r2.data.token;
+  const rot = b.call('pushRotateToken', { id: r.data.id });
+  assert.ok(rot.ok, JSON.stringify(rot)); assert.equal(rot.data.token.length, 48); assert.notEqual(rot.data.token, tok1);
+  assert.equal(b.post({ action: 'pushSummary', params: { token: tok1 } }).error.code, 'AUTH_FAILED');
+  assert.ok(b.post({ action: 'pushSummary', params: { token: rot.data.token } }).ok);
+  assert.equal(b.call('pushRotateToken', { id: 'Pnope' }).error.code, 'NOT_FOUND');
   // 取消
   assert.equal(b.call('pushUnsubscribe', { id: r.data.id }).data.removed, 1);
   assert.equal(b.call('pushInfo').data.subscriptions.length, 0);

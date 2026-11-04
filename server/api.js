@@ -2087,6 +2087,7 @@ var FinApi = (function () {
   H.pushInfo = { fn: function () { return { publicKey: FinWebPush.publicKey(), subscriptions: FinPush.listAll(), defaultHour: FinPush.DEFAULT_HOUR }; } };
   H.pushSubscribe = { fn: function (p, env) { var r = FinPush.subscribe(p, env); FinRepo.audit('新增', 'push', r.id, '推播訂閱：' + (p.label || env.device || ''), env.device); return r; } };
   H.pushUpdate = { fn: function (p) { return FinPush.update(p); } };
+  H.pushRotateToken = { fn: function (p) { return FinPush.rotateToken(p); } };
   H.pushUnsubscribe = { fn: function (p, env) { var r = FinPush.unsubscribe(p); if (r.removed) FinRepo.audit('刪除', 'push', String(p.id || ''), '取消推播訂閱', env.device); return r; } };
   /** 立刻推一則（測試用）：不管時間、也不管有沒有待辦 */
   H.pushTest = {
