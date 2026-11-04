@@ -7,6 +7,7 @@ import { closeAllSheets } from './ui.js';
 import { renderLogin } from './views/login.js';
 import { renderLockScreen } from './views/lockscreen.js';
 import * as bio from './biometric.js';
+import * as push from './push.js';
 import { renderHome } from './views/home.js';
 import { renderTransactions } from './views/transactions.js';
 import { renderAccounts } from './views/accounts.js';
@@ -149,6 +150,8 @@ async function start() {
   if (prefs.ttlMinutes && (prefs.session.ttl || 0) !== prefs.ttlMinutes) {
     api.call('setSessionTtl', { ttlMinutes: prefs.ttlMinutes }).then((r) => api.setSession(r.session, r.ttlMinutes)).catch(() => {});
   }
+  // 推播有開但裝置摘要碼被清掉（例如清快取）：背景補回來，不擋畫面
+  if (push.isSupported() && push.local()) push.status().catch(() => {});
   // 有上次的快取就先畫出來（秒開），背景再抓最新資料；背景更新失敗就維持舊資料並提示，不擋畫面
   const cached = loadCache();
   if (cached) {

@@ -225,7 +225,7 @@ function backupBlock() {
 
 async function reloadApp() {
   try {
-    if (window.caches) await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
+    if (window.caches) await Promise.all((await caches.keys()).filter((k) => k !== push.PUSH_CACHE).map((k) => caches.delete(k))); // 推播的裝置摘要碼不清
     // 不解除 Service Worker：先叫它檢查新版，新版會用 no-cache 重新向伺服器要檔案（解除的話，瀏覽器自己的快取可能還是給舊檔）
     if ('serviceWorker' in navigator) { const reg = await navigator.serviceWorker.getRegistration(); if (reg) await reg.update(); }
   } catch (e) { /* 忽略 */ }

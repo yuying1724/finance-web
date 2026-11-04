@@ -149,7 +149,7 @@ var FinSchema = (function () {
     ENUMS: ENUMS, ENABLED_TX_TYPES: ENABLED_TX_TYPES, LIABILITY_TYPES: LIABILITY_TYPES, TABLES: TABLES,
     OPTION_LISTS: OPTION_LISTS, OPTIONS_SHEET: OPTIONS_SHEET, SHEET_ORDER: SHEET_ORDER, headers: headers, colOf: colOf,
     DB_VERSION: 1,
-    APP_VERSION: '0.9.80',
+    APP_VERSION: '0.9.81',
   };
   return api;
 })();
@@ -2993,6 +2993,17 @@ var FinPush = (function () {
     return pub(sub);
   }
 
+  /** 換一個新的裝置摘要碼（手機的快取被清掉時用）；舊的立刻失效 */
+  function rotateToken(p) {
+    var list = load();
+    var sub = list.filter(function (s) { return s.id === String(p.id || ''); })[0];
+    if (!sub || sub.active === false) throw FinFail('NOT_FOUND', '找不到這個推播訂閱（請重新開啟通知）');
+    var token = randomHex(48);
+    sub.tokenHash = sha256Hex(token);
+    save(list);
+    return { id: sub.id, token: token };
+  }
+
   function unsubscribe(p) {
     var id = String(p.id || ''), endpoint = String(p.endpoint || '');
     var list = load();
@@ -3055,7 +3066,7 @@ var FinPush = (function () {
     return { checked: list.length, due: due.length, sent: sent, count: summary.count };
   }
 
-  return { subscribe: subscribe, update: update, unsubscribe: unsubscribe, listAll: listAll, byToken: byToken, sendTo: sendTo, runHourly: runHourly,
+  return { subscribe: subscribe, update: update, rotateToken: rotateToken, unsubscribe: unsubscribe, listAll: listAll, byToken: byToken, sendTo: sendTo, runHourly: runHourly,
     ensureTrigger: ensureTrigger, load: load, save: save, DEFAULT_HOUR: DEFAULT_HOUR, SUBS_PROP: SUBS_PROP };
 })();
 
@@ -5149,6 +5160,7 @@ var FinApi = (function () {
   H.pushInfo = { fn: function () { return { publicKey: FinWebPush.publicKey(), subscriptions: FinPush.listAll(), defaultHour: FinPush.DEFAULT_HOUR }; } };
   H.pushSubscribe = { fn: function (p, env) { var r = FinPush.subscribe(p, env); FinRepo.audit('新增', 'push', r.id, '推播訂閱：' + (p.label || env.device || ''), env.device); return r; } };
   H.pushUpdate = { fn: function (p) { return FinPush.update(p); } };
+  H.pushRotateToken = { fn: function (p) { return FinPush.rotateToken(p); } };
   H.pushUnsubscribe = { fn: function (p, env) { var r = FinPush.unsubscribe(p); if (r.removed) FinRepo.audit('刪除', 'push', String(p.id || ''), '取消推播訂閱', env.device); return r; } };
   /** 立刻推一則（測試用）：不管時間、也不管有沒有待辦 */
   H.pushTest = {

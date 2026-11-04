@@ -2232,8 +2232,10 @@ test('已實現分析：投資頁「已實現」看勝率、合計、平均持�
 
 /** 模擬手機上的推播環境：假的 service worker 登錄、PushManager、Notification（測試用 context 擋掉了真的 service worker） */
 const PUSH_INIT = () => {
-  const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/e2e-sub-1', toJSON() { return { endpoint: this.endpoint, keys: { p256dh: 'BKxE2E', auth: 'auE2E' } }; }, unsubscribe: async () => { reg.__sub = null; window.__pushUnsub = true; return true; } };
-  const reg = { __sub: null, scope: location.origin + '/', update: async () => {}, pushManager: { getSubscription: async () => reg.__sub, subscribe: async (o) => { window.__pushOpts = { userVisibleOnly: o.userVisibleOnly, keyLen: o.applicationServerKey.length, firstByte: o.applicationServerKey[0] }; reg.__sub = sub; return sub; } } };
+  // 登記狀態放 localStorage，重新載入頁面後還在（跟真的瀏覽器一樣）
+  const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/e2e-sub-1', toJSON() { return { endpoint: this.endpoint, keys: { p256dh: 'BKxE2E', auth: 'auE2E' } }; }, unsubscribe: async () => { reg.__sub = null; localStorage.removeItem('__e2e_sub'); window.__pushUnsub = true; return true; } };
+  const reg = { __sub: null, scope: location.origin + '/', update: async () => {}, pushManager: { getSubscription: async () => reg.__sub, subscribe: async (o) => { window.__pushOpts = { userVisibleOnly: o.userVisibleOnly, keyLen: o.applicationServerKey.length, firstByte: o.applicationServerKey[0] }; reg.__sub = sub; localStorage.setItem('__e2e_sub', '1'); return sub; } } };
+  try { if (localStorage.getItem('__e2e_sub')) reg.__sub = sub; } catch (e) { /* 忽略 */ }
   Object.defineProperty(navigator, 'serviceWorker', { value: { getRegistration: async () => reg, ready: Promise.resolve(reg), register: async () => reg, addEventListener() {}, controller: null }, configurable: true });
   window.PushManager = function PushManager() {};
   window.__notifPerm = 'granted';
@@ -2262,6 +2264,17 @@ test('推播通知：設定頁開啟（要求權限、向瀏覽器登記、交�
     const meta = await page.evaluate(async () => { const c = await caches.open('fin-push'); const t = await c.match('./push-token'); const u = await c.match('./push-api'); return { token: t ? (await t.text()).length : 0, api: u ? await u.text() : '' }; });
     assert.equal(meta.token, 48); assert.ok(meta.api.startsWith('http'));
     assert.equal(await page.locator('[data-testid=push-hour]').inputValue(), '20', '重新整理畫面後仍顯示 20 點');
+    // 「清除快取並重新載入」不會清掉推播的摘要碼；就算被清掉（模擬），下次打開設定頁會自動向後端換一個放回去
+    const hashBefore = JSON.parse(be.state.props.PUSH_SUBS)[0].tokenHash;
+    await Promise.all([page.waitForNavigation({ waitUntil: 'load' }), page.click('text=清除快取並重新載入')]);
+    await page.waitForSelector('[data-testid=app-versions]'); // 重新載入後仍在設定頁
+    assert.equal(await page.evaluate(() => caches.has('fin-push')), true, '清快取保留推播資料');
+    assert.equal(JSON.parse(be.state.props.PUSH_SUBS)[0].tokenHash, hashBefore, '沒被清掉就不用換碼');
+    await page.waitForFunction(() => /已開啟/.test(document.querySelector('[data-testid=push-status]')?.innerText || ''));
+    await page.evaluate(() => caches.delete('fin-push'));
+    await a.tab('home'); await a.tab('settings');
+    await page.waitForFunction(async () => { const c = await caches.open('fin-push'); return !!(await c.match('./push-token')); });
+    assert.notEqual(JSON.parse(be.state.props.PUSH_SUBS)[0].tokenHash, hashBefore, '換了新的摘要碼');
     // 改時間
     await page.selectOption('[data-testid=push-hour]', '7');
     await page.waitForFunction(() => /每天 7 點/.test(document.querySelector('.toast')?.innerText || ''));
