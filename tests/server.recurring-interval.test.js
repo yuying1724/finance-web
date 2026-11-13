@@ -183,3 +183,35 @@ test('每 6 個月（房租）：一個範本就好，1/29、7/29 各產生一�
   run(b, '2027-10-13');
   assert.deepEqual(b.txOf(g.data.recurring.id).map((t) => [t.plannedDate, t.status]), [['2027-08-10', '有效'], ['2027-10-13', '待確認']]);
 });
+
+test('遇假日提前：15 號是週日 → 13 號（週五）當天就產生，不用等到 15 號；之後不重複產生', () => {
+  const b = fresh('2026-10-10');
+  const bank = b.acct('富邦-綜存', '銀行');
+  const inc = b.call('bootstrap').data.categories.find((c) => c.name === '薪資' && c.type === '收入').id;
+  const r = b.call('upsertRecurring', { recurring: { name: '薪資-本薪', freq: '每月', days: [15], holiday: '提前', startDate: '2026-10-15', type: '收入', dstAccount: bank, dstSymbol: 'TWD', dstQty: 54000, categoryId: inc, mode: '自動入帳' } });
+  assert.ok(r.ok, JSON.stringify(r));
+  const rid = r.data.recurring.id;
+  run(b, '2026-10-15');
+  run(b, '2026-11-12');
+  assert.deepEqual(b.txOf(rid).map((t) => [t.plannedDate, t.date]), [['2026-10-15', '2026-10-15']], '11/12 還沒到提前後的日期');
+  run(b, '2026-11-13');
+  assert.deepEqual(b.txOf(rid).map((t) => [t.plannedDate, t.date, t.status]), [['2026-10-15', '2026-10-15', '有效'], ['2026-11-15', '2026-11-13', '有效']]);
+  run(b, '2026-11-14');
+  run(b, '2026-11-15');
+  assert.equal(b.txOf(rid).length, 2, '不重複產生');
+  run(b, '2026-12-15');
+  assert.deepEqual(b.txOf(rid).map((t) => t.date), ['2026-10-15', '2026-11-13', '2026-12-15']);
+});
+
+test('遇假日順延照舊：預定日當天就產生、日期記順延後的實際日期', () => {
+  const b = fresh('2026-11-01');
+  const bank = b.acct('富邦-綜存', '銀行');
+  const r = b.call('upsertRecurring', { recurring: { name: '房租', freq: '每月', days: [15], holiday: '順延', startDate: '2026-11-15', type: '支出', srcAccount: bank, srcSymbol: 'TWD', srcQty: 1000, categoryId: b.cat('其他支出'), mode: '自動入帳' } });
+  assert.ok(r.ok, JSON.stringify(r));
+  const rid = r.data.recurring.id;
+  run(b, '2026-11-14');
+  assert.equal(b.txOf(rid).length, 0);
+  run(b, '2026-11-15');
+  run(b, '2026-11-16');
+  assert.deepEqual(b.txOf(rid).map((t) => [t.plannedDate, t.date]), [['2026-11-15', '2026-11-16']]);
+});

@@ -8,7 +8,8 @@
 var FinRecurringJob = (function () {
   var STALE_PENDING_DAYS = 3; // 待確認放超過幾天寄信提醒一次（db-design 7.5「超過設定天數會寄信提醒」，天數未特別指定，取一個合理預設值）
   var CARD_REMIND_DAYS = 3; // 信用卡繳款日前幾天寄信提醒（db-design 沒有指定天數，取一個合理預設值）
-  var LOOKAHEAD_DAYS = 14; // 往前看幾天找「即將到來」的到期日，用來判斷今天是不是資金備妥提醒日
+  var EARLY_DAYS = 14; // 遇假日提前最多可能提前幾天（春節連假也夠）：預定日在這範圍內、實際日期已到的就先產生
+  var LOOKAHEAD_DAYS = 14;// 往前看幾天找「即將到來」的到期日，用來判斷今天是不是資金備妥提醒日
 
   function ts(ms) { return FinDates.timestamp(ms); }
   function pub(row) { var o = {}; Object.keys(row).forEach(function (k) { if (k.charAt(0) !== '_') o[k] = row[k]; }); return o; }
@@ -176,8 +177,15 @@ var FinRecurringJob = (function () {
         }
       } else {
         var fromExclusive = tpl.lastRun || FinDates.addDays(tpl.startDate, -1);
+        // 遇假日「提前」的話，實際日期會早於預定日（例如 15 號是週日 → 13 號週五）：往後多看幾天，
+        // 預定日或實際日期其中一個到了就產生（順延的照舊在預定日產生）。照預定日排序，遇到第一筆兩個都還沒到的就停，
+        // 確保 lastRun 不會跳過還沒產生的那一次。
         occ = FinRecurring.occurrences({ freq: tpl.freq, days: days, holiday: tpl.holiday, startDate: tpl.startDate, endDate: tpl.endDate },
-          fromExclusive, c.today, markets, holidaySetOf(c));
+          fromExclusive, FinDates.addDays(c.today, EARLY_DAYS), markets, holidaySetOf(c));
+        occ.sort(function (a, b) { return a.planned < b.planned ? -1 : a.planned > b.planned ? 1 : 0; });
+        var ready = [];
+        for (var oi = 0; oi < occ.length; oi++) { if (occ[oi].planned > c.today && occ[oi].due > c.today) break; ready.push(occ[oi]); }
+        occ = ready;
       }
       if (!occ.length) return;
       var maxPlanned = tpl.lastRun || '';
