@@ -149,7 +149,7 @@ var FinSchema = (function () {
     ENUMS: ENUMS, ENABLED_TX_TYPES: ENABLED_TX_TYPES, LIABILITY_TYPES: LIABILITY_TYPES, TABLES: TABLES,
     OPTION_LISTS: OPTION_LISTS, OPTIONS_SHEET: OPTIONS_SHEET, SHEET_ORDER: SHEET_ORDER, headers: headers, colOf: colOf,
     DB_VERSION: 1,
-    APP_VERSION: '0.9.85',
+    APP_VERSION: '0.9.86',
   };
   return api;
 })();
@@ -3686,7 +3686,7 @@ var FinApi = (function () {
         if (!next) return;
         if (tpl.type === '貸款還款') {
           var la = c.accounts[tpl.dstAccount || tpl.srcAccount], ls = la && c.loanByAccount[la.id];
-          if (la && ls) { var li = c.instruments[la.defaultSymbol]; var per = FinLoan.findPeriod(FinLoan.schedule(ls, FinMoney.billingDecimals(la.defaultSymbol, li ? li.decimals : 0)), next.due); if (per) { amount = per.payment; symbol = la.defaultSymbol; } }
+          if (la && ls) { var li = c.instruments[la.defaultSymbol]; var per = FinLoan.findPeriod(FinLoan.schedule(ls, FinMoney.billingDecimals(la.defaultSymbol, li ? li.decimals : 0)), next.planned || next.due); if (per) { amount = per.payment; symbol = la.defaultSymbol; } }
         }
         if (FinRecurring.usesMonthEstimates(tpl)) amount = FinRecurring.estimateFor(tpl, next.planned).amount;
         var est = tpl.type === '股息' ? FinRecurringJob.dividendEstimate(c, tpl) : null; // 股息：每股實收 × 目前持股
@@ -3719,7 +3719,7 @@ var FinApi = (function () {
         var symbol = isIncome ? tpl.dstSymbol : tpl.srcSymbol;
         if (tpl.type === '貸款還款') {
           var la = c.accounts[tpl.dstAccount || tpl.srcAccount], ls = la && c.loanByAccount[la.id];
-          if (la && ls) { var li = c.instruments[la.defaultSymbol]; var sc = FinLoan.schedule(ls, FinMoney.billingDecimals(la.defaultSymbol, li ? li.decimals : 0)); var per = FinLoan.findPeriod(sc, o.due); if (per) { amount = per.payment; symbol = la.defaultSymbol; } }
+          if (la && ls) { var li = c.instruments[la.defaultSymbol]; var sc = FinLoan.schedule(ls, FinMoney.billingDecimals(la.defaultSymbol, li ? li.decimals : 0)); var per = FinLoan.findPeriod(sc, o.planned || o.due); if (per) { amount = per.payment; symbol = la.defaultSymbol; } }
         }
         items.push({ date: o.due, kind: '定期', name: tpl.name, type: tpl.type, mode: tpl.mode, amount: amount, symbol: symbol || c.base, direction: isIncome ? 'in' : 'out', recurringId: tpl.id, accountId: tpl.srcAccount || tpl.dstAccount });
       });
@@ -6580,7 +6580,8 @@ var FinRecurringJob = (function () {
     var inst = c.instruments[acct.defaultSymbol];
     var decimals = inst ? inst.decimals : 0;
     var sched = FinLoan.schedule(ls, FinMoney.billingDecimals(acct.defaultSymbol, decimals));
-    var period = FinLoan.findPeriod(sched, occ.due) || sched[sched.length - 1];
+    // 用「原訂還款日」找期別：遇假日順延後的實際日期會晚於那一期的日期，用它找會跳到下一期（本金／利息拆錯）
+    var period = FinLoan.findPeriod(sched, occ.planned || occ.due) || sched[sched.length - 1];
     if (!period) return { rows: [], skipped: '貸款已繳清' };
     var fromAccount = ls.payAccountId || tpl.srcAccount;
     var status = tpl.mode === '自動入帳' ? '有效' : '待確認';

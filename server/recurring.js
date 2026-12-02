@@ -129,7 +129,8 @@ var FinRecurringJob = (function () {
     var inst = c.instruments[acct.defaultSymbol];
     var decimals = inst ? inst.decimals : 0;
     var sched = FinLoan.schedule(ls, FinMoney.billingDecimals(acct.defaultSymbol, decimals));
-    var period = FinLoan.findPeriod(sched, occ.due) || sched[sched.length - 1];
+    // 用「原訂還款日」找期別：遇假日順延後的實際日期會晚於那一期的日期，用它找會跳到下一期（本金／利息拆錯）
+    var period = FinLoan.findPeriod(sched, occ.planned || occ.due) || sched[sched.length - 1];
     if (!period) return { rows: [], skipped: '貸款已繳清' };
     var fromAccount = ls.payAccountId || tpl.srcAccount;
     var status = tpl.mode === '自動入帳' ? '有效' : '待確認';
