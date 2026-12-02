@@ -2676,6 +2676,16 @@ var FinApi = (function () {
     },
   };
 
+  /** 網頁端查到的股息發放日（證交所 ETF 分配收益允許瀏覽器直接讀）：p.items=[{symbol, exDate, payDate}] */
+  H.setDividendPayDates = {
+    fn: function (p, env) {
+      return FinRepo.withLock(function () {
+        var c = loadContext(env.now);
+        return FinDividends.applyPayDates(c, env, Array.isArray(p.items) ? p.items : [], '證交所');
+      });
+    },
+  };
+
   function numOrThrow(v, label) {
     var n = Number(v);
     if (v === undefined || v === null || v === '' || !isFinite(n)) throw FinFail('VALIDATION', '請輸入' + label);

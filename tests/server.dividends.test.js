@@ -399,3 +399,42 @@ test('民國日期也看得懂「115年11月12日」的寫法', () => {
   assert.equal(b.ctx.FinDividends.rocToIso('115年11月12日'), '2026-11-12');
   assert.equal(b.ctx.FinDividends.rocToIso('115/10/19'), '2026-10-19');
 });
+
+test('發放日：證交所先回 307 並發 cookie 時，帶著 cookie 跟過去再要一次', () => {
+  const { b } = setupHoldings();
+  const twse = [{ Date: '1151016', Code: '0056', Name: '元大高股息', Exdividend: '息', CashDividend: '0.8' }];
+  b.state.urlFetch.handler = (url, opts) => {
+    if (/TWT48U_ALL/.test(url)) return { body: twse };
+    if (/ETF\/etfDiv/.test(url)) {
+      const ck = (opts && opts.headers && opts.headers.Cookie) || '';
+      if (!/ts01=abc/.test(ck)) return { code: 307, body: '', headers: { Location: url, 'Set-Cookie': ['ts01=abc; Path=/'] } };
+      return { body: { status: 'ok', data: [['0056', '元大高股息', '115年10月16日', '115年10月22日', '115年11月11日', '0.8']] } };
+    }
+    return { body: [] };
+  };
+  at(b, '2026-10-16', 7);
+  b.ctx.FinRecurringJob.runDaily(b.mock.state.clock.now);
+  const d = pendingDivs(b).find((x) => x.relatedSymbol === '0056');
+  assert.equal(d.date, '2026-11-11');
+});
+
+test('發放日：網頁端查到的交給後端（setDividendPayDates），只改還沒確認過的自動股息；日期不合理的不收', () => {
+  const { b } = setupHoldings();
+  const twse = [{ Date: '1151016', Code: '0056', Name: '元大高股息', Exdividend: '息', CashDividend: '0.8' }];
+  payFeeds(b, { twse, blocked: true });
+  at(b, '2026-10-16', 7);
+  b.ctx.FinRecurringJob.runDaily(b.mock.state.clock.now);
+  let d = pendingDivs(b).find((x) => x.relatedSymbol === '0056');
+  assert.equal(d.date, '2026-11-16');
+  at(b, '2026-10-17', 10);
+  let r = b.call('setDividendPayDates', { items: [{ symbol: '0056', exDate: '2026-10-16', payDate: '2026-10-01' }, { symbol: '0056', exDate: '2026-10-16', payDate: '2027-06-01' }] });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(r.data.updated.length, 0, '早於除息日或晚太多的不收');
+  r = b.call('setDividendPayDates', { items: [{ symbol: '0056', exDate: '2026-10-16', payDate: '2026-11-10' }] });
+  assert.deepEqual(r.data.updated.map((x) => [x.symbol, x.from, x.to]), [['0056', '2026-11-16', '2026-11-10']]);
+  d = pendingDivs(b).find((x) => x.relatedSymbol === '0056');
+  assert.equal(d.date, '2026-11-10');
+  assert.match(d.note, /發放日已確認 2026-11-10（證交所）/);
+  r = b.call('setDividendPayDates', { items: [{ symbol: '0056', exDate: '2026-10-16', payDate: '2026-11-12' }] });
+  assert.equal(r.data.updated.length, 0, '確認過發放日的不再被改');
+});

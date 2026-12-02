@@ -149,7 +149,7 @@ var FinSchema = (function () {
     ENUMS: ENUMS, ENABLED_TX_TYPES: ENABLED_TX_TYPES, LIABILITY_TYPES: LIABILITY_TYPES, TABLES: TABLES,
     OPTION_LISTS: OPTION_LISTS, OPTIONS_SHEET: OPTIONS_SHEET, SHEET_ORDER: SHEET_ORDER, headers: headers, colOf: colOf,
     DB_VERSION: 1,
-    APP_VERSION: '0.9.83',
+    APP_VERSION: '0.9.84',
   };
   return api;
 })();
@@ -5749,6 +5749,16 @@ var FinApi = (function () {
     },
   };
 
+  /** 網頁端查到的股息發放日（證交所 ETF 分配收益允許瀏覽器直接讀）：p.items=[{symbol, exDate, payDate}] */
+  H.setDividendPayDates = {
+    fn: function (p, env) {
+      return FinRepo.withLock(function () {
+        var c = loadContext(env.now);
+        return FinDividends.applyPayDates(c, env, Array.isArray(p.items) ? p.items : [], '證交所');
+      });
+    },
+  };
+
   function numOrThrow(v, label) {
     var n = Number(v);
     if (v === undefined || v === null || v === '' || !isFinite(n)) throw FinFail('VALIDATION', '請輸入' + label);
@@ -6243,12 +6253,39 @@ var FinDividends = (function () {
   // ---------- 實際發放日 ----------
   function isEtfSymbol(c, symbol) { var inst = c.instruments[symbol]; return (inst && inst.type === 'ETF') || /^00/.test(symbol); }
 
+  /** GET 並自己跟著轉址走（證交所有時先回 307 並發 cookie，要帶著 cookie 再要一次）；最多 4 次 */
+  function fetchFollow(url, opts) {
+    var cookies = {}, cur = url, res = null;
+    for (var hop = 0; hop < 5; hop++) {
+      var headers = {};
+      Object.keys(opts.headers || {}).forEach(function (k) { headers[k] = opts.headers[k]; });
+      var ck = Object.keys(cookies).map(function (k) { return k + '=' + cookies[k]; }).join('; ');
+      if (ck) headers.Cookie = ck;
+      res = UrlFetchApp.fetch(cur, { muteHttpExceptions: true, followRedirects: false, headers: headers });
+      var code = res.getResponseCode();
+      if ([301, 302, 303, 307, 308].indexOf(code) < 0) return res;
+      var hd = (res.getAllHeaders ? res.getAllHeaders() : (res.getHeaders ? res.getHeaders() : {})) || {};
+      var loc = '', sc = [];
+      Object.keys(hd).forEach(function (k) {
+        var lk = k.toLowerCase();
+        if (lk === 'location') loc = String(hd[k]);
+        if (lk === 'set-cookie') sc = sc.concat(hd[k]);
+      });
+      sc.forEach(function (line) { var kv = String(line).split(';')[0]; var i = kv.indexOf('='); if (i > 0) cookies[kv.slice(0, i).trim()] = kv.slice(i + 1).trim(); });
+      if (!loc) return res;
+      if (/^\//.test(loc)) loc = (/^(https?:\/\/[^/]+)/.exec(cur) || ['', ''])[1] + loc;
+      else if (!/^https?:/i.test(loc)) loc = cur.replace(/[^/]*$/, '') + loc;
+      cur = loc;
+    }
+    return res;
+  }
+
   /** ETF：證交所「ETF 分配收益」（一檔一檔查）。回傳發放日（ISO）或 ''；被擋就丟 BLOCKED */
   function etfPayDate(symbol, exDate) {
     var y = exDate.slice(0, 4);
     var url = ETF_DIV_URL + '?stkNo=' + encodeURIComponent(symbol) + '&startDate=' + y + '0101&endDate=' + y + '1231&response=json';
-    var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, headers: { 'User-Agent': UA, Accept: 'application/json' } });
-    if (res.getResponseCode() !== 200) throw new Error('證交所 HTTP ' + res.getResponseCode());
+    var res = fetchFollow(url, { headers: { 'User-Agent': UA, Accept: 'application/json' } });
+    if (res.getResponseCode() !== 200) { var e2 = new Error('證交所 HTTP ' + res.getResponseCode()); e2.blocked = true; throw e2; }
     var txt = String(res.getContentText() || '').trim();
     if (txt.charAt(0) !== '{') { var err = new Error('證交所暫時拒絕查詢'); err.blocked = true; throw err; }
     var j = JSON.parse(txt);
@@ -6290,6 +6327,44 @@ var FinDividends = (function () {
       }
     }
     return '';
+  }
+
+  function applyToTxs(txs, symbol, exDate, pd, source, env, now) {
+    var out = [];
+    txs.forEach(function (t) {
+      var row = FinRepo.findById('transactions', t.id);
+      if (!row || row.status !== '待確認') return;
+      var note = String(row.note || '');
+      var mark = PAY_MARK + ' ' + pd + '（' + source + '）';
+      note = note.indexOf('發放日為預估') >= 0 ? note.replace('發放日為預估', mark) : note + '；' + mark;
+      FinRepo.updateRow('transactions', row._row, { date: pd, note: note, updatedAt: now });
+      FinRepo.audit('修改', 'transactions', t.id, '股息發放日：' + t.date + ' → ' + pd + '（' + source + '）', env.device || 'scheduler');
+      out.push({ id: t.id, symbol: symbol, exDate: exDate, from: t.date, to: pd });
+      t.date = pd; t.note = note;
+    });
+    return out;
+  }
+
+  /**
+   * 網頁端（瀏覽器可以直接讀證交所的 ETF 分配收益）查到的發放日交給後端套用：items=[{symbol, exDate, payDate}]
+   * 只改「待確認、自動產生、還沒確認過發放日」的股息；記住的公告也一併記下
+   */
+  function applyPayDates(c, env, items, source) {
+    source = source || '證交所';
+    var seen = loadSeen(), seenChanged = false, updated = [], now = ts(env.now);
+    (items || []).slice(0, 20).forEach(function (it) {
+      var symbol = String(it.symbol || '').trim(), exDate = String(it.exDate || ''), pd = String(it.payDate || '');
+      if (!symbol || !FinDates.isValid(exDate) || !FinDates.isValid(pd) || pd < exDate || pd > FinDates.addDays(exDate, 120)) return;
+      var key = symbol + '|' + exDate;
+      if (seen[key] && seen[key].payDate !== pd) { seen[key].payDate = pd; seen[key].paySource = source; seenChanged = true; }
+      var txs = c.txRows.filter(function (t) {
+        return t.type === '股息' && t.status === '待確認' && !t.recurringId && t.relatedSymbol === symbol && t.plannedDate === exDate
+          && String(t.note || '').indexOf('自動股息') === 0 && String(t.note || '').indexOf(PAY_MARK) < 0;
+      });
+      updated = updated.concat(applyToTxs(txs, symbol, exDate, pd, source, env, now));
+    });
+    if (seenChanged) saveSeen(seen);
+    return { updated: updated };
   }
 
   /**
@@ -6340,17 +6415,7 @@ var FinDividends = (function () {
       found.push({ symbol: g.symbol, exDate: g.exDate, payDate: pd });
       var sk = order[i];
       if (seen[sk] && seen[sk].payDate !== pd) { seen[sk].payDate = pd; seen[sk].paySource = source; seenChanged = true; }
-      g.txs.forEach(function (t) {
-        var row = FinRepo.findById('transactions', t.id);
-        if (!row || row.status !== '待確認') return;
-        var note = String(row.note || '');
-        var mark = PAY_MARK + ' ' + pd + '（' + source + '）';
-        note = note.indexOf('發放日為預估') >= 0 ? note.replace('發放日為預估', mark) : note + '；' + mark;
-        FinRepo.updateRow('transactions', row._row, { date: pd, note: note, updatedAt: now });
-        FinRepo.audit('修改', 'transactions', t.id, '股息發放日：' + t.date + ' → ' + pd + '（' + source + '）', env.device || 'scheduler');
-        updated.push({ id: t.id, symbol: g.symbol, exDate: g.exDate, from: t.date, to: pd });
-        t.date = pd; t.note = note;
-      });
+      updated = updated.concat(applyToTxs(g.txs, g.symbol, g.exDate, pd, source, env, now));
     }
     if (seenChanged) saveSeen(seen);
     if (errors.length) { try { Logger.log('股息發放日查詢：' + errors.join('；')); } catch (x) { /* ignore */ } }
@@ -6380,7 +6445,7 @@ var FinDividends = (function () {
     return out;
   }
 
-  return { run: run, upcoming: upcoming, resolvePayDates: resolvePayDates, etfPayDate: etfPayDate, stockPayDate: stockPayDate, PAY_MARK: PAY_MARK, fetchAnnouncements: fetchAnnouncements, rocToIso: rocToIso, estimate: estimate, addMonthsToDate: addMonthsToDate, holdersAsOf: holdersAsOf, PROP_KEY: PROP_KEY };
+  return { run: run, upcoming: upcoming, resolvePayDates: resolvePayDates, applyPayDates: applyPayDates, etfPayDate: etfPayDate, stockPayDate: stockPayDate, PAY_MARK: PAY_MARK, fetchAnnouncements: fetchAnnouncements, rocToIso: rocToIso, estimate: estimate, addMonthsToDate: addMonthsToDate, holdersAsOf: holdersAsOf, PROP_KEY: PROP_KEY };
 })();
 
 // ==================== server/recurring.js ====================
