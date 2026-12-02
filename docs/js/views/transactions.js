@@ -263,17 +263,34 @@ export function renderTransactions(root, route) {
 
   const shiftMonth = (n) => { S.ym = FinDates.addMonths(S.ym, n); monthLabelEl.textContent = monthLabel(S.ym); load(); };
 
-  const typeSel = h('select', { 'aria-label': '類型', onchange: (e) => { S.filters.type = e.target.value; load(); } },
+  const typeSel = h('select', { 'aria-label': '類型', onchange: (e) => { S.filters.type = e.target.value; fillCats(); load(); } },
     h('option', { value: '' }, '全部類型'), h('option', { value: '投資', selected: S.filters.type === '投資' }, '投資'),
     d.enabledTxTypes.map((t) => h('option', { value: t, selected: S.filters.type === t }, t)));
   const acctSel = h('select', { 'aria-label': '帳戶', onchange: (e) => { S.filters.accountId = e.target.value; load(); } },
     h('option', { value: '' }, '全部帳戶'), d.accounts.map((a) => h('option', { value: a.id, selected: S.filters.accountId === a.id }, a.name + (a.active ? '' : '（停用）'))));
-  const catOptions = [];
-  d.categories.filter((c) => !c.parentId && c.type !== '系統').forEach((p) => {
-    catOptions.push(h('option', { value: p.id, selected: S.filters.categoryId === p.id }, p.name));
-    d.categories.filter((c) => c.parentId === p.id).forEach((c) => catOptions.push(h('option', { value: c.id, selected: S.filters.categoryId === c.id }, `　${c.name}`)));
-  });
-  const catSel = h('select', { 'aria-label': '分類', onchange: (e) => { S.filters.categoryId = e.target.value; load(); } }, h('option', { value: '' }, '全部分類'), catOptions);
+  // 分類選單跟著「類型」走：支出／退款只列支出分類、收入只列收入分類、全部類型就分兩組；轉帳、投資這些沒有分類的類型不能選
+  const catSel = h('select', { 'aria-label': '分類', 'data-testid': 'tx-cat-filter', onchange: (e) => { S.filters.categoryId = e.target.value; load(); } });
+  const catOpts = (kind) => {
+    const out = [];
+    d.categories.filter((c) => !c.parentId && c.type === kind).forEach((p) => {
+      out.push(h('option', { value: p.id }, p.name));
+      d.categories.filter((c) => c.parentId === p.id).forEach((c) => out.push(h('option', { value: c.id }, `　${c.name}`)));
+    });
+    return out;
+  };
+  /** 這個類型用哪一種分類：'支出'／'收入'；'' ＝全部類型（兩種都列）；null ＝這個類型沒有分類 */
+  const catKindOf = (type) => (!type ? '' : type === '支出' || type === '退款' ? '支出' : type === '收入' ? '收入' : null);
+  function fillCats() {
+    const kind = catKindOf(S.filters.type);
+    const cur = d.categories.find((c) => c.id === S.filters.categoryId);
+    if (S.filters.categoryId && (kind === null || !cur || (kind && cur.type !== kind))) S.filters.categoryId = ''; // 原本選的分類不屬於這個類型：回到全部
+    catSel.disabled = kind === null;
+    if (kind === null) mount(catSel, h('option', { value: '' }, '（這個類型沒有分類）'));
+    else if (kind) mount(catSel, h('option', { value: '' }, `全部${kind}分類`), catOpts(kind));
+    else mount(catSel, h('option', { value: '' }, '全部分類'), h('optgroup', { label: '支出' }, catOpts('支出')), h('optgroup', { label: '收入' }, catOpts('收入')));
+    catSel.value = S.filters.categoryId;
+  }
+  fillCats();
   let timer = null;
   const search = h('input', { type: 'search', placeholder: '搜尋', value: S.filters.q, 'aria-label': '搜尋',
     oninput: (e) => { clearTimeout(timer); const v = e.target.value; timer = setTimeout(() => { S.filters.q = v; load(); }, 250); } });
