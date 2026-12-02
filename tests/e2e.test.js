@@ -2299,3 +2299,41 @@ test('推播通知：設定頁開啟（要求權限、向瀏覽器登記、交�
     assert.equal(await page.locator('[data-testid=push-enable]').isDisabled(), true);
   });
 });
+
+test('交易頁篩選：分類選單跟著類型走（收入只列收入分類、支出只列支出分類、全部分兩組、轉帳不能選），切換類型時不合的分類自動清掉', { skip }, async () => {
+  await withApp({}, async (a) => {
+    const { page } = a;
+    await a.login();
+    await page.waitForSelector('[data-testid=networth]');
+    await page.evaluate(() => { location.hash = '#/tx'; });
+    await page.waitForSelector('[data-testid=tx-cat-filter]');
+    const cat = page.locator('[data-testid=tx-cat-filter]');
+    const info = () => page.evaluate(async () => {
+      const { state } = await import('/js/store.js');
+      const sel = document.querySelector('[data-testid=tx-cat-filter]');
+      const byId = Object.fromEntries(state.data.categories.map((c) => [c.id, c]));
+      const kinds = [...new Set([...sel.options].filter((o) => o.value).map((o) => byId[o.value].type))].sort();
+      return { kinds, groups: [...sel.querySelectorAll('optgroup')].map((g) => g.label), disabled: sel.disabled, first: sel.options[0].textContent, value: sel.value };
+    });
+    let i = await info();
+    assert.deepEqual([i.kinds, i.groups, i.disabled, i.first], [['支出', '收入'], ['支出', '收入'], false, '全部分類']);
+    await page.selectOption('select[aria-label=類型]', '收入');
+    i = await info();
+    assert.deepEqual([i.kinds, i.groups, i.first], [['收入'], [], '全部收入分類']);
+    await page.selectOption('select[aria-label=類型]', '支出');
+    i = await info();
+    assert.deepEqual([i.kinds, i.first], [['支出'], '全部支出分類']);
+    // 選一個支出分類後切到收入：自動回到全部
+    const firstExpense = await cat.locator('option').nth(1).getAttribute('value');
+    await cat.selectOption(firstExpense);
+    assert.equal((await info()).value, firstExpense);
+    await page.selectOption('select[aria-label=類型]', '收入');
+    assert.equal((await info()).value, '');
+    // 轉帳沒有分類：不能選
+    await page.selectOption('select[aria-label=類型]', '轉帳');
+    i = await info();
+    assert.deepEqual([i.disabled, i.kinds], [true, []]);
+    await page.selectOption('select[aria-label=類型]', '');
+    assert.equal((await info()).disabled, false);
+  });
+});
