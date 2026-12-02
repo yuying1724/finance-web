@@ -8,6 +8,7 @@ import { renderLogin } from './views/login.js';
 import { renderLockScreen } from './views/lockscreen.js';
 import * as bio from './biometric.js';
 import * as push from './push.js';
+import { syncPayDates } from './paydates.js';
 import { renderHome } from './views/home.js';
 import { renderTransactions } from './views/transactions.js';
 import { renderAccounts } from './views/accounts.js';
@@ -152,6 +153,8 @@ async function start() {
   }
   // 推播有開但裝置摘要碼被清掉（例如清快取）：背景補回來，不擋畫面
   if (push.isSupported() && push.local()) push.status().catch(() => {});
+  // 股息的實際發放日：後端查不到時由瀏覽器補查證交所（一天一次，背景進行）
+  setTimeout(() => { if (state.data) syncPayDates(() => refresh().catch(() => {})).catch(() => {}); }, 8000);
   // 有上次的快取就先畫出來（秒開），背景再抓最新資料；背景更新失敗就維持舊資料並提示，不擋畫面
   const cached = loadCache();
   if (cached) {

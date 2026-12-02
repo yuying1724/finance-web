@@ -273,7 +273,7 @@ function createMocks() {
       state.urlFetch.calls.push({ url, opts });
       if (!state.urlFetch.handler) throw new Error('You do not have permission to call UrlFetchApp.fetch. Required permissions: https://www.googleapis.com/auth/script.external_request');
       const r = state.urlFetch.handler(url, opts);
-      return { getResponseCode: () => (r.code === undefined ? 200 : r.code), getContentText: () => (typeof r.body === 'string' ? r.body : JSON.stringify(r.body)) };
+      return { getResponseCode: () => (r.code === undefined ? 200 : r.code), getContentText: () => (typeof r.body === 'string' ? r.body : JSON.stringify(r.body)), getAllHeaders: () => r.headers || {} };
     },
   };
   // DriveApp（備份用）：記憶體中的資料夾／檔案；state.drive.fail 設成錯誤訊息可模擬沒有授權
