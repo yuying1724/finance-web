@@ -206,6 +206,26 @@ test('貸款還款範本：自動入帳直接產生同群組的轉帳(本金)+�
   assert.equal(b.boot().pendingConfirmations.length, 0);
 });
 
+test('貸款還款遇假日順延：期別用原訂還款日找，不會跳到下一期（11/15 週日順延到 11/16 仍是第 1 期）', () => {
+  const b = fresh();
+  const bank = b.acct('銀行', '銀行');
+  const loanAcct = b.acct('信貸', '貸款');
+  b.add({ type: '調整', date: '2026-10-01', dstAccount: bank, dstSymbol: 'TWD', dstQty: 500000 });
+  b.add({ type: '轉帳', date: '2026-10-15', srcAccount: loanAcct, srcSymbol: 'TWD', srcQty: 1360000, dstAccount: bank, dstSymbol: 'TWD', dstQty: 1360000 });
+  b.loan({ accountId: loanAcct, principal: 1360000, rate: 2.23, terms: 84, startDate: '2026-10-15', payDay: 15, method: '本息平均攤還', payAccountId: bank, payment: 17503, interestBasis: '按月' });
+  b.recurring({ name: '信貸還款', freq: '每月', days: [15], holiday: '順延', type: '貸款還款', mode: '自動入帳', srcAccount: bank, dstAccount: loanAcct, startDate: '2026-11-01' });
+  const sched = b.call('getLoanSchedule', { accountId: loanAcct }).data.schedule;
+  b.runAt('2026-11-16');
+  const rows = () => b.call('listTransactions', { filters: {}, limit: 200 }).data.items.filter((t) => t.recurringId).sort((x, y) => (x.date + x.type < y.date + y.type ? -1 : 1));
+  let r = rows();
+  assert.deepEqual(r.map((t) => [t.date, t.plannedDate, t.type, t.srcQty]).sort(), [['2026-11-16', '2026-11-15', '支出', sched[0].interest], ['2026-11-16', '2026-11-15', '轉帳', sched[0].principal]].sort());
+  assert.ok(r.every((t) => /第 1 期/.test(t.note)), '順延後還是第 1 期');
+  b.runAt('2026-12-15');
+  r = rows().filter((t) => t.plannedDate === '2026-12-15');
+  assert.deepEqual(r.map((t) => t.srcQty).sort(), [sched[1].interest, sched[1].principal].sort());
+  assert.ok(r.every((t) => /第 2 期/.test(t.note)));
+});
+
 test('確認買入待確認時沒有帶實際成交結果會被擋下（避免產生金額是空的交易）', () => {
   const b = fresh();
   const bank = b.acct('銀行', '銀行');
