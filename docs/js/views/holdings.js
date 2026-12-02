@@ -3,6 +3,7 @@ import { icon } from '../icons.js';
 import { state, prefs, instrumentBySymbol, accountById } from '../store.js';
 import * as api from '../api.js';
 import { money as rawMoney, amountClass, shares } from '../fmt.js';
+import { retPct } from '../retcalc.js';
 
 // 持股的成本、市值、損益都是換算或估算出來的數字，台幣一律顯示到整數元（跟券商 app 一致）
 const money = (n, symbol, opts = {}) => rawMoney(n, symbol, { ...opts, whole: true });
@@ -21,6 +22,8 @@ function plClass(n) { return amountClass(n > 0 ? 'pos' : n < 0 ? 'neg' : 'mute')
 // 主要損益：扣掉預估賣出手續費＋證交稅（跟券商 app 一致）；舊版後端沒有 netPl 時退回帳面損益
 const netOf = (p) => (p.netPl === undefined || p.netPl === null ? p.totalBase : p.netPl);
 const pct = (r) => String(Number((r * 100).toFixed(4))) + '%';
+// 報酬率＝損益 ÷ 成本（跟券商 app 的「損益 %」同一種算法）；成本是 0 或開了「隱藏金額」就不顯示
+const retText = (pl, cost) => (prefs.mask ? '' : retPct(pl, cost));
 
 function positionItem(p) {
   const inst = instrumentBySymbol(p.symbol);
@@ -36,7 +39,8 @@ function positionItem(p) {
     h('div', { class: 'grow' }, h('div', { class: 't' }, title), h('div', { class: 's' }, sub + ` · 市值 ${money(p.mvBase, state.data.base)}`)),
     h('div', { style: { textAlign: 'right' } },
       h('div', { class: plClass(netOf(p)), 'data-testid': 'pos-pl' }, plMoney(netOf(p), state.data.base)),
-      p.sellCost > 0 ? h('div', { class: 'muted small', 'data-testid': 'pos-pl-gross' }, '未扣費用 ' + plMoney(p.totalBase, state.data.base)) : null));
+      // 第二行是報酬率（跟券商 app 的庫存畫面一樣：上面損益金額、下面 %）；未扣費用的金額點進去看
+      retText(netOf(p), p.costBase) ? h('div', { class: 'small ' + plClass(netOf(p)), 'data-testid': 'pos-pct' }, retText(netOf(p), p.costBase)) : null));
 }
 
 function positionDetail(p) {
@@ -60,6 +64,7 @@ function positionDetail(p) {
     } else {
       rows.push(['總損益', plMoney(p.totalBase, state.data.base)]);
     }
+    if (retText(netOf(p), p.costBase)) rows.push(['報酬率', retText(netOf(p), p.costBase)]);
   } else {
     rows.push(['市值', '缺價格，無法估算']);
   }
@@ -128,9 +133,12 @@ function drawHoldings(listBox, res) {
     const netTotal = res.positions.reduce((s, p) => s + (p.missing ? 0 : netOf(p)), 0);
     const mvBase = res.positions.reduce((s, p) => s + (p.missing ? 0 : p.mvBase), 0);
     const hasCost = res.positions.some((p) => p.sellCost > 0);
+    const costTotal = res.positions.reduce((s, p) => s + (p.missing ? 0 : p.costBase), 0);
+    const retTotal = retText(netTotal, costTotal);
     listBox.appendChild(h('div', { class: 'stats' },
       h('div', { class: 'stat' }, h('div', { class: 'k' }, '總市值'), h('div', { class: 'v' }, money(mvBase, state.data.base))),
       h('div', { class: 'stat' }, h('div', { class: 'k' }, '未實現損益'), h('div', { class: 'v ' + (netTotal >= 0 ? 'amt-pos' : 'amt-neg'), 'data-testid': 'pl-total' }, plMoney(netTotal, state.data.base)),
+        retTotal ? h('div', { class: 'small ' + plClass(netTotal), 'data-testid': 'pl-total-pct' }, '報酬率 ' + retTotal) : null,
         hasCost ? h('div', { class: 'muted small' }, '未扣賣出費用 ' + plMoney(totalBase, state.data.base)) : null)));
     if (hasCost) listBox.appendChild(h('p', { class: 'muted small', style: { margin: '4px 2px 0' } }, '台股損益已先扣掉預估賣出手續費 0.1425% 與證交稅（股票 0.3%、ETF 0.1%），跟券商 app 一致；美股（複委託）不扣。'));
     // 依帳戶分組（元大-證券／元大-複委託／BitoPro／持股信託…），每組標題有市值與損益小計，可收合（記在 localStorage）
@@ -157,7 +165,7 @@ function drawHoldings(listBox, res) {
         h('h2', null, acct ? acct.name : accountId, h('span', { class: 'muted small', style: { marginLeft: '6px', fontWeight: 400 } }, `${list.length} 檔`)),
         h('div', { class: 'hg-sum' },
           h('div', { class: 'amt', 'data-testid': 'hg-mv' }, money(mv, state.data.base)),
-          h('div', { class: 'small ' + plClass(pl), 'data-testid': 'hg-pl' }, plMoney(pl, state.data.base) + (cost > 0 && !prefs.mask ? `（${(pl / cost * 100).toFixed(2)}%）` : '') + (missing ? '・有缺價格' : ''))));
+          h('div', { class: 'small ' + plClass(pl), 'data-testid': 'hg-pl' }, plMoney(pl, state.data.base) + (retText(pl, cost) ? `（${retText(pl, cost)}）` : '') + (missing ? '・有缺價格' : ''))));
       listBox.appendChild(h('div', { class: 'hg' }, head, content));
     }
   }
