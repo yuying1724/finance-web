@@ -320,3 +320,82 @@ test('股息預估：持股是配息後才補登（期初持股記在較晚日�
   assert.equal(u.estApprox, true);
   assert.equal(b.call('bootstrap').data.recurringNext[r.data.recurring.id].amount, u.net);
 });
+
+/** 查發放日用的模擬：ETF 分配收益（證交所）與股利分派公告（公開資訊觀測站） */
+function payFeeds(b, { twse = [], tpex = [], etf = {}, mops = {}, blocked = false } = {}) {
+  b.state.urlFetch.handler = (url, opts) => {
+    if (/TWT48U_ALL/.test(url)) return { body: twse };
+    if (/tpex_exright_prepost/.test(url)) return { body: tpex };
+    if (/ETF\/etfDiv/.test(url)) {
+      if (blocked) return { body: '<html>因為安全性考量，您所執行的頁面無法呈現。</html>' };
+      const sym = /stkNo=([^&]+)/.exec(url)[1];
+      return { body: { status: 'ok', data: etf[sym] || [] } };
+    }
+    if (/ajax_t108sb27/.test(url)) {
+      const p = String((opts && opts.payload) || '');
+      const key = /TYPEK=(\w+)/.exec(p)[1] + '|' + /year=(\d+)/.exec(p)[1] + '|' + /month=(\d+)/.exec(p)[1];
+      const rows = mops[key] || [];
+      return { body: '<table>' + rows.map((r) => '<tr>' + r.map((c) => `<td>${c}</td>`).join('') + '</tr>').join('') + '</table>' };
+    }
+    return { body: [] };
+  };
+}
+const mopsRow = (code, name, exDate, payDate) => [code, name, '115年前半年度', '115/10/26', '&nbsp;', '&nbsp;', '&nbsp;', '4.5', '&nbsp;', '&nbsp;', exDate, payDate, '&nbsp;', '&nbsp;', '&nbsp;', '1,000', '115/09/30', '15:00:00', '新台幣10.0000元'];
+
+test('發放日：ETF 查證交所、股票查公開資訊觀測站，待確認股息的日期改成實際發放日；查不到就維持估計', () => {
+  const { b } = setupHoldings();
+  const twse = [{ Date: '1151016', Code: '0056', Name: '元大高股息', Exdividend: '息', CashDividend: '0.8' }];
+  const tpex = [{ ExRrightsExDividendDate: '1151020', SecuritiesCompanyCode: '6488', CompanyName: '環球晶', ExRrightsExDividend: '除息', CashDividend: '4.5' }];
+  payFeeds(b, { twse, tpex,
+    etf: { '0056': [['0056', '元大高股息', '115年10月16日', '115年10月22日', '115年11月10日', '0.8'], ['0056', '元大高股息', '115年07月16日', '115年07月22日', '115年08月11日', '0.8']] },
+    mops: { 'otc|115|9': [mopsRow('6488', '環球晶', '115/10/20', '115/11/18')] } });
+  at(b, '2026-10-16', 7);
+  const s1 = b.ctx.FinRecurringJob.runDaily(b.mock.state.clock.now);
+  assert.equal(s1.dividends, 1);
+  let d = pendingDivs(b).find((x) => x.relatedSymbol === '0056');
+  assert.equal(d.date, '2026-11-10', 'ETF 用證交所查到的發放日');
+  assert.match(d.note, /發放日已確認 2026-11-10（證交所）/);
+  assert.doesNotMatch(d.note, /發放日為預估/);
+  // 還沒除息的 6488：先查到發放日記住，除息當天產生就直接用
+  at(b, '2026-10-20', 7);
+  b.ctx.FinRecurringJob.runDaily(b.mock.state.clock.now);
+  const g = pendingDivs(b).find((x) => x.relatedSymbol === '6488');
+  assert.equal(g.date, '2026-11-18', '股票用公開資訊觀測站查到的發放日（公告在 9 月，往前找）');
+  assert.match(g.note, /發放日已確認 2026-11-18（公開資訊觀測站）/);
+  // 已確認過的不再查
+  const before = b.state.urlFetch.calls.filter((c) => /etfDiv|t108sb27/.test(c.url)).length;
+  at(b, '2026-10-21', 7);
+  b.ctx.FinRecurringJob.runDaily(b.mock.state.clock.now);
+  const after = b.state.urlFetch.calls.filter((c) => /etfDiv|t108sb27/.test(c.url)).length;
+  assert.equal(after, before, '都確認過了就不再查');
+});
+
+test('發放日：證交所擋住或查不到時維持估計日期，隔天再查；手動按「查發放日」也可以', () => {
+  const { b } = setupHoldings();
+  const twse = [{ Date: '1151016', Code: '0056', Name: '元大高股息', Exdividend: '息', CashDividend: '0.8' }];
+  payFeeds(b, { twse, blocked: true });
+  at(b, '2026-10-16', 7);
+  const s = b.ctx.FinRecurringJob.runDaily(b.mock.state.clock.now);
+  let d = pendingDivs(b).find((x) => x.relatedSymbol === '0056');
+  assert.equal(d.date, '2026-11-16', '被擋就維持除息日＋1 個月');
+  assert.match(d.note, /發放日為預估/);
+  assert.ok(s.payDateErrors && /拒絕/.test(s.payDateErrors[0]));
+  // 隔天證交所恢復：手動查
+  payFeeds(b, { twse: [], etf: { '0056': [['0056', '元大高股息', '115年10月16日', '115年10月22日', '115年11月10日', '0.8']] } });
+  at(b, '2026-10-17', 10);
+  const r = b.call('resolveDividendPayDates');
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual(r.data.updated.map((x) => [x.symbol, x.from, x.to]), [['0056', '2026-11-16', '2026-11-10']]);
+  d = pendingDivs(b).find((x) => x.relatedSymbol === '0056');
+  assert.equal(d.date, '2026-11-10');
+  // 已確認的股息不受影響
+  assert.ok(b.call('confirmPending', { id: d.id, trade: { date: '2026-11-10', dstQty: 24267 } }).ok);
+  const r2 = b.call('resolveDividendPayDates').data;
+  assert.equal(r2.checked, 0);
+});
+
+test('民國日期也看得懂「115年11月12日」的寫法', () => {
+  const b = loadBackend().setup();
+  assert.equal(b.ctx.FinDividends.rocToIso('115年11月12日'), '2026-11-12');
+  assert.equal(b.ctx.FinDividends.rocToIso('115/10/19'), '2026-10-19');
+});

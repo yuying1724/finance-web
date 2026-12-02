@@ -317,14 +317,15 @@ var FinApi = (function () {
       if (t.status !== '待確認' || t.type !== '股息') return;
       var inst = c.instruments[t.relatedSymbol];
       upcoming.push({ kind: '待確認', txId: t.id, symbol: t.relatedSymbol || '', name: inst ? inst.name : (t.relatedSymbol || ''), exDate: t.plannedDate || '', payDate: t.date,
-        net: t.dstQty, symbolCash: t.dstSymbol || c.base, accountId: t.dstAccount, accountName: (c.accounts[t.dstAccount] || {}).name || '', auto: !t.recurringId && /^自動股息/.test(t.note || '') });
+        net: t.dstQty, symbolCash: t.dstSymbol || c.base, accountId: t.dstAccount, accountName: (c.accounts[t.dstAccount] || {}).name || '', auto: !t.recurringId && /^自動股息/.test(t.note || ''),
+        payConfirmed: String(t.note || '').indexOf('發放日已確認') >= 0 });
     });
     var pendingKeys = {};
     upcoming.forEach(function (u) { pendingKeys[u.symbol + '|' + u.exDate] = true; });
     try {
       FinDividends.upcoming(c).forEach(function (a) {
         if (pendingKeys[a.symbol + '|' + a.exDate]) return;
-        upcoming.push({ kind: a.announced ? '已公告' : '預告', symbol: a.symbol, name: a.name, exDate: a.exDate, payDate: a.payDate, cash: a.cash, shares: a.shares, net: a.net, gross: a.gross, symbolCash: c.base });
+        upcoming.push({ kind: a.announced ? '已公告' : '預告', symbol: a.symbol, name: a.name, exDate: a.exDate, payDate: a.payDate, payConfirmed: !!a.payConfirmed, cash: a.cash, shares: a.shares, net: a.net, gross: a.gross, symbolCash: c.base });
       });
     } catch (e) { /* 讀不到公告暫存就不列 */ }
     var nextMap = recurringNext(c);
@@ -2661,6 +2662,16 @@ var FinApi = (function () {
         var c = loadContext(env.now);
         var r = FinDividends.run(c, env);
         return { created: r.created.map(pub), waiting: r.waiting, skipped: r.skipped, errors: r.errors };
+      });
+    },
+  };
+
+  /** 立即查股息的實際發放日（正常由每日排程自動執行）：ETF 查證交所、一般股票查公開資訊觀測站 */
+  H.resolveDividendPayDates = {
+    fn: function (p, env) {
+      return FinRepo.withLock(function () {
+        var c = loadContext(env.now);
+        return FinDividends.resolvePayDates(c, env);
       });
     },
   };

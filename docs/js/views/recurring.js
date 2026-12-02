@@ -251,7 +251,7 @@ export function pendingRow(group) {
     h('div', { class: 'ico' }, icon('refresh')),
     h('div', { class: 'grow' },
       h('div', { class: 't' }, first.templateName || '定期交易', h('span', { class: 'badge', style: { marginLeft: '6px' } }, first.mode || '')),
-      h('div', { class: 's' }, (first.type === '股息' ? '預估發放 ' : '') + dateLabel(first.date, d.today) + '　' + group.map(legLabel).join('；')),
+      h('div', { class: 's' }, (first.type === '股息' ? (String(first.note || '').indexOf('發放日已確認') >= 0 ? '發放日 ' : '預估發放 ') : '') + dateLabel(first.date, d.today) + '　' + group.map(legLabel).join('；')),
       first.autoDividend && first.plannedDate ? h('div', { class: 's' }, `除息日 ${first.plannedDate}　稅前 ${money(first.amount, first.dstSymbol)}${first.fee ? '－匯費 ' + money(first.fee, first.dstSymbol) : ''}${first.tax ? '－二代健保 ' + money(first.tax, first.dstSymbol) : ''}`) : null,
       first.suggested && first.suggested.reason ? h('div', { class: 's', style: { color: 'var(--accent, #b3852c)' } }, `建議金額 ${money(first.suggested.amount, first.srcSymbol)}　${first.suggested.reason}`) : null),
     h('div', { class: 'row-flex', style: { gap: '6px' } },
