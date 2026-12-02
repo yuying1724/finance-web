@@ -2774,6 +2774,8 @@ var FinApi = (function () {
             if (row.type !== '股息' && trade.dstQty !== undefined && trade.dstQty !== null && trade.dstQty !== '' && row.dstAccount) patch.dstQty = Number(trade.dstQty);
             if (row.type === '轉帳' && patch.srcQty !== undefined) patch.dstQty = patch.srcQty; // 轉帳：轉入金額一定跟轉出一樣
           }
+          // 確認時可以順便改備註（例如持股信託每月確認時寫上分配股數、剩餘現金）；一組多筆的確認沒有 trade，不受影響
+          if (p.trade && str(p.trade.note)) patch.note = FinValidate.safeText(str(p.trade.note));
           FinRepo.updateRow('transactions', row._row, patch);
           FinRepo.audit('確認', 'transactions', row.id, (row.recurringId ? '定期確認入帳：' : '確認入帳：') + summarizeTx(row), env.device);
           // 各月預估：實際付了多少就記到那個月，明年同一期就用這個金額

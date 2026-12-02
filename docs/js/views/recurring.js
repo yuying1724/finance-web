@@ -1,6 +1,7 @@
 import { h, mount } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, instrumentBySymbol } from '../store.js';
+import { state, instrumentBySymbol, accountById, balanceOf } from '../store.js';
+import { isTrustAccount, monthlyBuy } from '../trustcalc.js';
 import * as api from '../api.js';
 import { money, dateLabel, categoryInfo, sortCategories } from '../fmt.js';
 import { openSheet, toast, errorText, withBusy, confirmDialog } from '../ui.js';
@@ -314,6 +315,7 @@ function openPostponeDialog(item) {
 // ---------- 確認 ----------
 function openConfirmDialog(group) {
   const first = group[0];
+  if (group.length === 1 && first.type === '買入' && first.srcAccount && first.srcAccount === first.dstAccount && isTrustAccount(accountById(first.srcAccount))) return openTrustConfirm(first);
   if (group.length === 1 && (first.type === '買入' || first.type === '賣出')) return openTradeConfirm(first);
   if (group.length === 1 && first.type === '股息') return openDividendConfirm(first);
   return openSimpleConfirm(group); // 一組多筆（貸款還款）或非投資類型：用簡單確認
@@ -401,6 +403,75 @@ function openDividendConfirm(item) {
     });
   } }, '確認入帳');
   const sheet = openSheet({ title: '確認' + (item.templateName || '股息'), dismissable: false, body, footer: [h('button', { class: 'btn', type: 'button', onclick: () => sheet.close() }, '取消'), save] });
+}
+
+/** 員工持股信託每月買入：只填網銀上的「分配單位數」「作業處理費與保管費」「剩餘現金合計」，成交金額自動算（可用現金－剩餘現金－手續費） */
+function openTrustConfirm(item) {
+  const sym = item.dstSymbol;
+  const cashSym = item.srcSymbol || state.data.base;
+  const balance = balanceOf(item.srcAccount, cashSym);
+  const catOf = (name) => ((state.data.categories || []).find((c) => c.name === name) || {}).id || '';
+  const intCat = catOf('利息收入'), divCat = catOf('股息');
+  const held = balanceOf(item.dstAccount, sym);
+  const f = { date: item.date, qty: '', fee: '', leftover: '', bankQty: '', div: '', int: '' };
+  const reqDiv = api.newRequestId(), reqInt = api.newRequestId(); // 重試時用同一組，後端不會重複入帳
+  const extra = () => Math.max(0, Number(f.div || 0)) + Math.max(0, Number(f.int || 0));
+  const availableNow = () => Math.round((balance + (isFinite(extra()) ? extra() : 0)) * 100) / 100;
+  const { banner, fld, showErr, clearErr } = fieldHelpers();
+  const calc = h('div', { class: 'notice', 'data-testid': 'trust-calc', style: { marginBottom: '12px' } });
+  const compute = () => monthlyBuy({ available: availableNow(), qty: f.qty, fee: f.fee === '' ? 0 : f.fee, leftover: f.leftover === '' ? 0 : f.leftover });
+  const redraw = () => {
+    const r = compute();
+    const available = availableNow();
+    const lines = [h('div', null, `可用現金 ${money(available, cashSym)}（上個月剩餘＋這個月公提、自提${extra() > 0 ? '＋股利、利息' : ''}）`)];
+    if (!(available > 0)) lines.push(h('div', { class: 'muted small' }, '帳戶裡還沒有這個月的公提、自提入帳，請先確認那兩筆已經入帳。'));
+    if (f.qty !== '' && f.leftover !== '' && !r.error) {
+      lines.push(h('div', { 'data-testid': 'trust-amount' }, `成交金額 ${money(r.amount, cashSym)}　實付 ${money(r.cashQty, cashSym)}　均價約 ${money(r.avg, cashSym)}`));
+      const after = Math.round((held + Number(f.qty)) * 10000) / 10000;
+      lines.push(h('div', { 'data-testid': 'trust-after' }, `確認後系統合計 ${after} 股`));
+      if (f.bankQty !== '') {
+        const d = Math.round((after - Number(f.bankQty)) * 10000) / 10000;
+        lines.push(h('div', { class: d === 0 ? '' : 'amt amt-neg', 'data-testid': 'trust-bankcmp' }, d === 0 ? `跟網銀的 ${f.bankQty} 股一致 ✓` : `跟網銀的 ${f.bankQty} 股差 ${d > 0 ? '+' : ''}${d} 股，請再核對`));
+      }
+    } else if (r.error && (f.qty !== '' || f.leftover !== '')) lines.push(h('div', { class: 'amt amt-neg', 'data-testid': 'trust-err' }, r.error));
+    mount(calc, ...lines);
+  };
+  const num = (key, extra = {}) => h('input', { type: 'text', inputmode: 'decimal', value: f[key], oninput: (e) => { f[key] = e.target.value.replace(/,/g, '').trim(); redraw(); }, ...extra });
+  const body = h('div', null, banner,
+    h('div', { class: 'notice', style: { marginBottom: '12px' } }, '到富邦網銀：薪資/信託 → 持股信託，查這個月的明細和「剩餘現金合計」，把三個數字填進來，成交金額系統幫你算。'),
+    fld('date', '買入日', h('input', { type: 'date', value: f.date, onchange: (e) => { f.date = e.target.value; } })),
+    fld('qty', `分配單位數（${sym}，股）`, num('qty', { 'data-testid': 'trust-in-qty' })),
+    fld('fee', '作業處理費與保管費', num('fee', { 'data-testid': 'trust-in-fee' })),
+    fld('leftover', '剩餘現金合計（網銀「尚未購股現金」合計）', num('leftover', { 'data-testid': 'trust-in-leftover' })),
+    fld('div', '這個月的現金股利（網銀明細有的話才填）', num('div', { 'data-testid': 'trust-in-div' })),
+    fld('int', '這個月的存款利息（網銀明細有的話才填）', num('int', { 'data-testid': 'trust-in-int' })),
+    fld('bankQty', '網銀的合計累計單位數（選填，用來對帳）', num('bankQty', { 'data-testid': 'trust-in-bankqty' })),
+    calc);
+  redraw();
+  const save = h('button', { class: 'btn btn-primary', type: 'button', 'data-testid': 'confirm-save', onclick: async (e) => {
+    clearErr();
+    if (f.qty === '' || !(Number(f.qty) > 0)) { showErr('qty', '請輸入分配單位數'); return; }
+    if (f.leftover === '') { showErr('leftover', '請輸入剩餘現金合計，沒有的話填 0'); return; }
+    const r = compute();
+    if (!isFinite(extra())) { banner.style.display = ''; mount(banner, '股利、利息請輸入數字'); return; }
+    if (r.error) { banner.style.display = ''; mount(banner, r.error); return; }
+    await withBusy(e.currentTarget, async () => {
+      try {
+        const ym = f.date.slice(0, 7).replace('-', '/');
+        // 股利、利息先入帳（它們會變成這個月可買股票的現金），再確認買入
+        if (Number(f.div) > 0) await api.call('addTransaction', { requestId: reqDiv, tx: { type: '股息', date: f.date, dstAccount: item.dstAccount, dstSymbol: cashSym, dstQty: Number(f.div), amount: Number(f.div), fee: 0, tax: 0, relatedSymbol: sym, categoryId: divCat, note: `${ym} 持股信託現金股利` } });
+        if (Number(f.int) > 0) await api.call('addTransaction', { requestId: reqInt, tx: { type: '收入', date: f.date, dstAccount: item.dstAccount, dstSymbol: cashSym, dstQty: Number(f.int), categoryId: intCat, note: `${ym} 持股信託存款利息` } });
+        const note = `${ym} 員工持股信託：作業處理費與保管費 ${f.fee === '' ? 0 : f.fee}，分配 ${f.qty} 股；剩餘現金 ${f.leftover}，累計 ${Math.round((held + Number(f.qty)) * 10000) / 10000} 股`;
+        const trade = { date: f.date, qty: f.qty, amount: r.amount, fee: f.fee === '' ? 0 : f.fee, tax: 0, cashQty: r.cashQty, settleDate: f.date, note };
+        await api.call('confirmPending', { id: item.id, trade, requestId: api.newRequestId() });
+        sheet.close(); removePendingLocal([item]); refreshInBackground(); toast('已確認入帳');
+      } catch (err) {
+        if (err.code === 'VALIDATION' && err.details && err.details.errors) err.details.errors.forEach((x) => showErr(x.field, x.message));
+        else { banner.style.display = ''; mount(banner, errorText(err)); }
+      }
+    });
+  } }, '確認入帳');
+  const sheet = openSheet({ title: '確認' + (item.templateName || '持股信託買入'), dismissable: false, body, footer: [h('button', { class: 'btn', type: 'button', onclick: () => sheet.close() }, '取消'), save] });
 }
 
 /** 買入／賣出：填實際成交結果（成交日、股數、成交金額、手續費、稅款、實付／實收金額），交割日自動算出可覆寫 */
