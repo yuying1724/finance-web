@@ -2337,3 +2337,74 @@ test('交易頁篩選：分類選單跟著類型走（收入只列收入分類�
     assert.equal((await info()).disabled, false);
   });
 });
+
+test('持股信託：投資頁「持股信託」顯示股數／累計提存／剩餘現金並可對帳；每月買入的確認畫面自動算成交金額，備註寫進交易', { skip }, async () => {
+  await withApp({}, async (a) => {
+    const { page, s } = a;
+    const be = s.backend;
+    const today = be.ctx.FinDates.today(Date.now());
+    const d = (n) => be.ctx.FinDates.addDays(today, n);
+    const salary = be.call('upsertAccount', { account: { name: '薪轉戶', type: '銀行', defaultSymbol: 'TWD' } }).data.account.id;
+    const trust = be.call('upsertAccount', { account: { name: '假金控持股信託', type: '證券', defaultSymbol: 'TWD' } }).data.account.id;
+    assert.ok(be.call('upsertBrokerSettings', { broker: { accountId: trust, market: '台股', feeCurrency: 'TWD', calendar: '台灣' } }).ok);
+    assert.ok(be.call('upsertInstrument', { instrument: { symbol: '8888', name: '假金控', type: '台股', quote: 'TWD', decimals: 0, priceSource: '手動', isNew: true } }).ok);
+    // 開帳：累計提存 98,800（公提 50,000＋自提 48,800）、1,000 股、剩餘現金 300
+    assert.ok(be.call('addTransaction', { tx: { type: '調整', date: d(-60), dstAccount: trust, dstSymbol: 'TWD', dstQty: 98800, note: '開帳：持股信託累計提存（公提 50,000＋自提 48,800，截至網銀）' } }).ok);
+    assert.ok(be.call('addTransaction', { tx: { type: '買入', date: d(-60), settleDate: d(-60), srcAccount: trust, srcSymbol: 'TWD', srcQty: 98500, dstAccount: trust, dstSymbol: '8888', dstQty: 1000, amount: 98500, fee: 0, note: '開帳：持股信託累計 1,000 股' } }).ok);
+    // 這個月：公提 2,000＋自提 2,000 已入帳，等網銀的分配結果
+    assert.ok(be.call('addTransaction', { tx: { type: '收入', date: today, dstAccount: trust, dstSymbol: 'TWD', dstQty: 2000, categoryId: be.call('bootstrap').data.categories.find((c) => c.type === '收入').id } }).ok);
+    assert.ok(be.call('addTransaction', { tx: { type: '轉帳', date: today, srcAccount: salary, srcSymbol: 'TWD', srcQty: 2000, dstAccount: trust, dstSymbol: 'TWD', dstQty: 2000 } }).ok);
+    const tpl = be.call('upsertRecurring', { recurring: { name: '持股信託-買入假金控', freq: '每月', days: String(Number(today.slice(8))), holiday: '不調整', startDate: today, type: '買入',
+      srcAccount: trust, srcSymbol: 'TWD', dstAccount: trust, dstSymbol: '8888', mode: '提醒確認', remindDays: 0 } });
+    assert.ok(tpl.ok, JSON.stringify(tpl));
+    const sum = be.ctx.FinRecurringJob.runDaily(be.state.clock.now);
+    assert.ok(sum.created >= 1, JSON.stringify(sum));
+    await a.login(); await page.waitForSelector('[data-testid=networth]');
+
+    // 每月確認：可用現金 4,300（剩餘 300＋4,000）
+    await a.tab('todo');
+    await page.click('[data-testid=pending-item]:has-text("持股信託") [data-testid=confirm-pending]');
+    await page.waitForSelector('.sheet [data-testid=trust-in-qty]');
+    assert.match(await page.locator('.sheet [data-testid=trust-calc]').innerText(), /可用現金 NT\$4,300/);
+    await page.fill('.sheet [data-testid=trust-in-qty]', '21');
+    await page.fill('.sheet [data-testid=trust-in-fee]', '40');
+    await page.fill('.sheet [data-testid=trust-in-leftover]', '112');
+    await page.fill('.sheet [data-testid=trust-in-div]', '100');
+    await page.fill('.sheet [data-testid=trust-in-int]', '5');
+    assert.match(await page.locator('.sheet [data-testid=trust-calc]').innerText(), /可用現金 NT\$4,405/); // 4,300＋股利 100＋利息 5
+    await page.fill('.sheet [data-testid=trust-in-bankqty]', '1020');
+    assert.match(await page.locator('.sheet [data-testid=trust-amount]').innerText(), /成交金額 NT\$4,253　實付 NT\$4,293/);
+    assert.match(await page.locator('.sheet [data-testid=trust-after]').innerText(), /1021 股/);
+    assert.match(await page.locator('.sheet [data-testid=trust-bankcmp]').innerText(), /差 \+1 股/); // 故意填錯一股，看得到差異
+    await page.fill('.sheet [data-testid=trust-in-bankqty]', '1021');
+    assert.match(await page.locator('.sheet [data-testid=trust-bankcmp]').innerText(), /一致/);
+    await page.click('.sheet [data-testid=confirm-save]');
+    await page.waitForSelector('.sheet', { state: 'detached' });
+    let buy = null;
+    for (let i = 0; i < 30 && !buy; i++) { await page.waitForTimeout(100); buy = be.call('listTransactions', { filters: { accountId: trust }, limit: 50 }).data.items.find((x) => x.type === '買入' && x.status === '有效' && x.dstQty === 21); }
+    assert.ok(buy, '確認後有一筆買入 21 股');
+    assert.deepEqual([buy.amount, buy.fee, buy.srcQty, buy.dstQty, buy.settleDate], [4253, 40, 4293, 21, today]);
+    assert.match(buy.note, /分配 21 股；剩餘現金 112，累計 1021 股/);
+    const all = be.call('listTransactions', { filters: { accountId: trust }, limit: 50 }).data.items;
+    assert.ok(all.some((x) => x.type === '股息' && x.dstQty === 100 && x.relatedSymbol === '8888' && x.status === '有效'), '股利 100 入帳');
+    assert.ok(all.some((x) => x.type === '收入' && x.dstQty === 5 && /存款利息/.test(x.note)), '利息 5 入帳');
+
+    // 投資頁「持股信託」
+    await page.goto(s.url + '#/invest/trust'); await page.reload();
+    await page.waitForSelector('[data-testid=trust-qty]');
+    assert.match(await page.locator('[data-testid=trust-qty]').innerText(), /1,021/);
+    assert.equal(await page.locator('[data-testid=trust-cash]').innerText(), 'NT$112');
+    assert.equal(await page.locator('[data-testid=trust-pub]').innerText(), 'NT$52,000'); // 50,000＋2,000
+    assert.equal(await page.locator('[data-testid=trust-self]').innerText(), 'NT$50,760'); // 48,800＋2,000－40
+    assert.equal(await page.locator('[data-testid=trust-total]').innerText(), 'NT$102,760'); // 股利、利息不算提存
+    assert.equal(await page.locator('[data-testid=trust-ydiv]').innerText(), '+NT$100');
+    assert.equal(await page.locator('[data-testid=trust-yint]').innerText(), '+NT$5');
+    assert.match(await page.locator('[data-testid=trust-months]').innerText(), /買入 21/);
+    // 網銀對帳：填對的一致、填錯的顯示差異
+    await page.fill('[data-testid=trust-bank-pub]', '52000');
+    await page.fill('[data-testid=trust-bank-qty]', '1018');
+    assert.match(await page.locator('[data-testid=trust-recon-pub]').innerText(), /一致/);
+    assert.match(await page.locator('[data-testid=trust-recon-qty]').innerText(), /差 \+3/);
+    assert.match(await page.locator('[data-testid=trust-recon-status]').innerText(), /對不上/);
+  });
+});
