@@ -1535,6 +1535,46 @@ var FinApi = (function () {
     },
   };
 
+  /**
+   * 整組改日期：拆帳／混合付款這類「新增時一起建立」的交易，同一筆消費的每一行一起改日期。
+   * 每一行都先檢查過（跟單筆編輯同一套檢查）才開始寫入，不會只改到一半；沒有群組的交易就只改那一筆。
+   */
+  H.setGroupDate = {
+    fn: function (p, env) {
+      var date = str(p.date);
+      return FinRepo.withLock(function () {
+        var c = loadContext(env.now);
+        var row = loadTxForWrite(c, str(p.id));
+        if (row.status === '作廢') throw FinFail('VOIDED', '已作廢的交易不能編輯，請先還原');
+        checkExpected(row, p.expectedUpdatedAt);
+        var targets = row.groupId ? c.txRows.filter(function (t) { return t.groupId === row.groupId && t.status !== '作廢'; }) : [row];
+        if (!targets.some(function (t) { return t.id === row.id; })) targets.push(row);
+        var now = ts(env.now), warnings = [];
+        var plans = targets.map(function (t) {
+          var r2 = t.id === row.id ? row : loadTxForWrite(c, t.id);
+          var existing = pub(r2);
+          var input = Object.assign({}, existing, { date: date });
+          var res = FinValidate.validateTransaction(input, validationCtx(c, existing));
+          if (!res.ok) {
+            var first = res.errors.length ? res.errors[0] : { field: 'date', message: '資料不正確' };
+            // 入帳日比新的日期早：請使用者先處理那一行（自動清掉入帳日會讓它跑到別期帳單）
+            var msg = first.field === 'settleDate' ? '其中一行（' + summarizeTx(existing) + '）記了入帳日 ' + existing.settleDate + '，比新的日期早；請先點那一行把入帳日改掉或清掉' : first.message;
+            throw FinFail('VALIDATION', msg, { errors: [{ field: 'date', message: msg }], warnings: [] });
+          }
+          (res.warnings || []).forEach(function (w) { if (warnings.indexOf(w) < 0) warnings.push(w); });
+          return { row: r2, existing: existing, date: res.tx.date, settleDate: res.tx.settleDate };
+        });
+        var outs = plans.map(function (pl) {
+          FinRepo.updateRow('transactions', pl.row._row, { date: pl.date, settleDate: pl.settleDate, updatedAt: now });
+          var o = Object.assign({}, pl.existing, { date: pl.date, settleDate: pl.settleDate, updatedAt: now });
+          FinRepo.audit('修改', 'transactions', o.id, '改日期 ' + pl.existing.date + ' → ' + pl.date + '：' + summarizeTx(o), env.device);
+          return o;
+        });
+        return { tx: outs.filter(function (o) { return o.id === row.id; })[0], txs: outs, warnings: warnings };
+      });
+    },
+  };
+
   function setStatus(from, to, action) {
     return {
       fn: function (p, env) {

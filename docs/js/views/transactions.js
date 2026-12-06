@@ -142,8 +142,10 @@ function openSplitDetail(g) {
   const actions = h('div', { class: 'row-flex wrap', style: { marginTop: '16px' } });
   const sheet = openSheet({ title: (g.merchant || '拆帳') + `（${splitBadge(g)}）`, body: h('div', { 'data-testid': 'split-detail' },
     h('div', { class: 'center', style: { margin: '-4px 0 12px' } }, h('div', { class: amountClass(''), style: { fontSize: '26px' } }, '-' + money(g.total, g.srcSymbol, { noMask: true }))),
-    dl, h('div', { class: 'muted small', style: { margin: '10px 0 2px' } }, '點一行可以單獨修改金額或分類（改了總額會跟著變）'), list, actions) });
+    dl, h('div', { class: 'muted small', style: { margin: '10px 0 2px' } }, '點一行可以單獨修改金額或分類（改了總額會跟著變）；要改日期請按下面的「改日期」，每一行會一起改'), list, actions) });
   const toVoid = g.status === '有效' || g.status === '待確認';
+  // 改日期：同一筆消費的每一行一起改（一行一行改會變成不同天、在清單上拆開）
+  if (toVoid) actions.appendChild(h('button', { class: 'btn btn-sm', type: 'button', 'data-testid': 'split-date', onclick: () => { sheet.close(); setTimeout(() => openSplitDate(g), 0); } }, '改日期'));
   actions.appendChild(h('button', { class: 'btn btn-sm ' + (toVoid ? 'btn-danger' : 'btn-primary'), 'data-testid': 'split-void', onclick: async () => {
     if (toVoid && !(await confirmDialog({ title: '整筆作廢？', message: `${g.legs.length} 行會一起作廢${g.advance ? '（包含代墊）' : ''}，之後可以在交易清單「顯示已作廢」中還原。`, confirmText: '作廢', danger: true }))) return;
     sheet.close();
@@ -155,6 +157,31 @@ function openSplitDetail(g) {
       }, failPrefix: '操作失敗，已還原：' });
     if (r) toast(toVoid ? '已整筆作廢' : '已整筆還原');
   } }, toVoid ? '整筆作廢' : '整筆還原'));
+}
+
+/** 拆帳／混合付款整筆改日期 */
+function openSplitDate(g) {
+  const input = h('input', { type: 'date', value: g.date, 'aria-label': '新的日期', 'data-testid': 'split-date-input' });
+  const save = h('button', { class: 'btn btn-primary', type: 'button', 'data-testid': 'split-date-save', onclick: async () => {
+    const date = input.value;
+    if (!date) { toast('請選日期', { kind: 'bad' }); return; }
+    if (date === g.date) { sheet.close(); return; }
+    sheet.close();
+    const first = g.legs[0];
+    const r = await write('setGroupDate', { id: first.id, expectedUpdatedAt: first.updatedAt, date }, {
+      optimistic: () => {
+        const undos = g.legs.map((x) => applyTxLocal(Object.assign({}, x, { date }), x));
+        return () => undos.reverse().forEach((u) => { if (u) u(); });
+      }, failPrefix: '改日期失敗，已還原：' });
+    if (r) toast(`已改成 ${date}（${g.legs.length} 行一起改）` + (r.warnings && r.warnings.length ? '；' + r.warnings[0] : ''));
+  } }, '儲存');
+  const sheet = openSheet({
+    title: '改日期',
+    body: h('div', { 'data-testid': 'split-date-sheet' },
+      h('div', { class: 'notice', style: { marginBottom: '12px' } }, `${g.merchant || '拆帳'}　${money(g.total, g.srcSymbol, { noMask: true })}：${g.legs.length} 行會一起改成同一天`),
+      h('label', { class: 'field' }, h('span', { class: 'lbl' }, '日期'), input)),
+    footer: [h('button', { class: 'btn', type: 'button', onclick: () => sheet.close() }, '取消'), save],
+  });
 }
 
 export function txRow(t) {

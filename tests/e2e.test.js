@@ -1330,8 +1330,22 @@ test('混合付款：信用卡＋pandapay 餘額，「用完餘額」自動填�
     await page.click('[data-testid=split-row]');
     await page.waitForSelector('[data-testid=split-detail]');
     assert.match(await page.locator('[data-testid=split-detail]').innerText(), /付款帳戶[\s\S]*foodpanda卡 NT\$229、pandapay NT\$4/);
-    await page.click('.sheet button[aria-label="關閉"]');
+    // 改日期：兩行（信用卡、pandapay）一起改成同一天
+    const todayS = be.ctx.FinDates.today(Date.now()), ydayS = be.ctx.FinDates.addDays(todayS, -1);
+    await page.click('[data-testid=split-date]');
+    await page.waitForSelector('[data-testid=split-date-sheet]');
+    assert.match(await page.locator('[data-testid=split-date-sheet]').innerText(), /foodpanda[\s\S]*NT\$233：2 行會一起改成同一天/);
+    assert.equal(await page.inputValue('[data-testid=split-date-input]'), todayS);
+    await page.fill('[data-testid=split-date-input]', ydayS);
+    await page.click('[data-testid=split-date-save]');
     await page.waitForSelector('.sheet', { state: 'detached' });
+    let moved = [];
+    for (let i = 0; i < 50 && !(moved.length === 2 && moved.every((x) => x.date === ydayS)); i++) { await page.waitForTimeout(100); moved = be.call('listTransactions', { filters: { q: 'foodpanda' } }).data.items; }
+    assert.deepEqual(moved.map((x) => x.date), [ydayS, ydayS], '兩行都改成昨天');
+    assert.equal(new Set(moved.map((x) => x.groupId)).size, 1, '還是同一組');
+    // 改回今天（後面的檢查照原本的日期），畫面重新整理
+    assert.ok(be.call('setGroupDate', { id: moved[0].id, expectedUpdatedAt: moved[0].updatedAt, date: todayS }).ok);
+    await page.reload(); await page.waitForSelector('[data-testid=split-row]');
     // 編輯其中一筆：表單上方說明這是哪一種組合、列出同組的其他筆（這裡只改這一筆）
     await page.evaluate(async () => { const m = await import('./js/views/txform.js'); const api = await import('./js/api.js'); const r = await api.call('listTransactions', { filters: { q: 'foodpanda' } }); m.openTxForm({ tx: r.items.find((x) => x.srcQty === 4) }); });
     await page.waitForFunction(() => /「混合付款」的其中一筆，新增時一起建立了 2 筆[\s\S]*支出 NT\$229（飲食 › 飲料點心・foodpanda卡/.test(document.querySelector('[data-testid=group-editing]')?.innerText || ''));

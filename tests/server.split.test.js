@@ -159,3 +159,56 @@ test('混合付款：信用卡 229＋pandapay 4；可以跟拆帳、代墊一起
   const v = b.call('voidTransaction', { id: g.id, wholeGroup: true, expectedUpdatedAt: g.updatedAt });
   assert.ok(v.ok); assert.equal(v.data.txs.length, 3);
 });
+
+test('整組改日期：拆帳的每一行一起改；入帳日比新日期早會擋下、一行都不改；作廢的那行不動；沒有群組的只改自己', () => {
+  const b = loadBackend().setup();
+  b.mock.state.clock.now = new Date('2026-12-06T18:00:00+08:00').getTime(); b.login();
+  const card = b.call('upsertAccount', { account: { name: 'J卡', type: '信用卡', defaultSymbol: 'TWD' } }).data.account.id;
+  const pts = b.call('upsertAccount', { account: { name: 'LINE POINTS', type: '點數', defaultSymbol: 'TWD' } }).data.account.id;
+  b.call('addTransaction', { tx: { type: '調整', date: '2026-12-01', dstAccount: pts, dstSymbol: 'TWD', dstQty: 100, note: '開帳' } });
+  const cats = b.call('bootstrap').data.categories;
+  const lunch = cats.find((c) => c.name === '午餐' && c.type === '支出').id;
+  // 混合付款：J卡 77＋點數 13
+  let r = b.call('addTransaction', { tx: { type: '支出', date: '2026-12-06', srcAccount: card, srcSymbol: 'TWD', srcQty: 90, categoryId: lunch, merchant: '早餐店' }, payments: [{ account: pts, amount: 13 }] });
+  assert.ok(r.ok, JSON.stringify(r));
+  const list = () => b.call('listTransactions', { filters: { q: '早餐店', includeVoid: true } }).data.items.sort((x, y) => (x.id < y.id ? -1 : 1));
+  let legs = list();
+  assert.deepEqual(legs.map((x) => [x.srcAccount, x.srcQty, x.date]), [[card, 77, '2026-12-06'], [pts, 13, '2026-12-06']]);
+  // 從第二行下手也可以，整組一起改
+  r = b.call('setGroupDate', { id: legs[1].id, expectedUpdatedAt: legs[1].updatedAt, date: '2026-12-02' });
+  assert.ok(r.ok, JSON.stringify(r)); assert.equal(r.data.txs.length, 2); assert.equal(r.data.tx.id, legs[1].id);
+  legs = list();
+  assert.deepEqual(legs.map((x) => [x.date, x.srcQty, x.categoryId, x.merchant, x.groupId, x.status]), [['2026-12-02', 77, lunch, '早餐店', legs[0].id, '有效'], ['2026-12-02', 13, lunch, '早餐店', legs[0].id, '有效']]);
+  // 資料被別人改過（updatedAt 對不上）要擋
+  assert.equal(b.call('setGroupDate', { id: legs[0].id, expectedUpdatedAt: '2020-01-01 00:00:00', date: '2026-12-03' }).error.code, 'CONFLICT');
+  // 日期格式不對
+  assert.equal(b.call('setGroupDate', { id: legs[0].id, expectedUpdatedAt: legs[0].updatedAt, date: '12/3' }).error.code, 'VALIDATION');
+  // 信用卡那行記了入帳日 12/04：改成 12/05 會比入帳日晚 → 擋下，而且兩行都沒被改
+  r = b.call('updateTransaction', { id: legs[0].id, expectedUpdatedAt: legs[0].updatedAt, tx: Object.assign({}, legs[0], { settleDate: '2026-12-04' }) });
+  assert.ok(r.ok, JSON.stringify(r));
+  legs = list();
+  r = b.call('setGroupDate', { id: legs[1].id, expectedUpdatedAt: legs[1].updatedAt, date: '2026-12-05' });
+  assert.equal(r.error.code, 'VALIDATION'); assert.match(r.error.message, /入帳日 2026-12-04，比新的日期早/);
+  assert.deepEqual(list().map((x) => x.date), ['2026-12-02', '2026-12-02']);
+  // 改成入帳日同一天：入帳日自動清掉（跟單筆編輯一樣）
+  r = b.call('setGroupDate', { id: legs[1].id, expectedUpdatedAt: legs[1].updatedAt, date: '2026-12-04' });
+  assert.ok(r.ok, JSON.stringify(r));
+  legs = list();
+  assert.deepEqual(legs.map((x) => [x.date, x.settleDate]), [['2026-12-04', ''], ['2026-12-04', '']]);
+  // 作廢其中一行後再改：作廢的不動
+  r = b.call('voidTransaction', { id: legs[1].id, expectedUpdatedAt: legs[1].updatedAt });
+  assert.ok(r.ok);
+  r = b.call('setGroupDate', { id: legs[0].id, expectedUpdatedAt: legs[0].updatedAt, date: '2026-12-03' });
+  assert.ok(r.ok, JSON.stringify(r)); assert.equal(r.data.txs.length, 1);
+  legs = list();
+  assert.deepEqual(legs.map((x) => [x.date, x.status]), [['2026-12-03', '有效'], ['2026-12-04', '作廢']]);
+  assert.equal(b.call('setGroupDate', { id: legs[1].id, expectedUpdatedAt: legs[1].updatedAt, date: '2026-12-03' }).error.code, 'VOIDED');
+  // 沒有群組的單筆交易：只改自己
+  const one = b.call('addTransaction', { tx: { type: '支出', date: '2026-12-06', srcAccount: card, srcSymbol: 'TWD', srcQty: 50, categoryId: lunch, merchant: '便利商店' } }).data.tx;
+  r = b.call('setGroupDate', { id: one.id, expectedUpdatedAt: one.updatedAt, date: '2026-12-05' });
+  assert.ok(r.ok, JSON.stringify(r)); assert.equal(r.data.txs.length, 1); assert.equal(r.data.tx.date, '2026-12-05');
+  // 餘額不受日期影響
+  const bal = b.call('bootstrap').data.balances;
+  assert.equal(bal.find((x) => x.accountId === card).qty, -127);
+  assert.equal(bal.find((x) => x.accountId === pts).qty, 100);
+});
