@@ -341,11 +341,51 @@ function openSimpleConfirm(group) {
       const sym = first.type === '支出' ? first.srcSymbol : first.dstSymbol;
       f[key] = first[key];
       const opts = (state.data.accounts || []).filter((a) => a.active !== false && (a.id === first[key] || (['銀行', '數位錢包', '現金', '信用卡', '點數'].includes(a.type) && (!a.defaultSymbol || a.defaultSymbol === sym))));
-      parts.push(fld(key, first.type === '支出' ? '付款帳戶' : '入帳帳戶', h('select', { 'data-testid': 'confirm-account', onchange: (e) => { f[key] = e.target.value; } },
+      parts.push(fld(key, first.type === '支出' ? '付款帳戶' : '入帳帳戶', h('select', { 'data-testid': 'confirm-account', onchange: (e) => { f[key] = e.target.value; if (f.repaintPays) f.repaintPays(); } },
         opts.map((a) => h('option', { value: a.id, selected: a.id === first[key] }, a.name)))));
     }
-    if (first.srcAccount) parts.push(fld('srcQty', `金額（${first.srcSymbol}）`, h('input', { type: 'text', inputmode: 'decimal', value: f.srcQty, oninput: (e) => { f.srcQty = e.target.value; } })));
+    let paintPays = () => {};
+    if (first.srcAccount) parts.push(fld('srcQty', `金額（${first.srcSymbol}）`, h('input', { type: 'text', inputmode: 'decimal', value: f.srcQty, 'data-testid': 'confirm-amount', oninput: (e) => { f.srcQty = e.target.value; paintPays(); } })));
     if (first.dstAccount && first.type !== '轉帳') parts.push(fld('dstQty', `金額（${first.dstSymbol}）`, h('input', { type: 'text', inputmode: 'decimal', value: f.dstQty, oninput: (e) => { f.dstQty = e.target.value; } })));
+    // 混合付款：這次有一部分用其他帳戶付（街口幣、LINE POINTS 折抵…）。上面的金額填總額，這裡填其他帳戶各付多少，主要付款帳戶付剩下的
+    if (first.type === '支出') {
+      const sym = first.srcSymbol;
+      f.payOn = false; f.pays = [{ acct: '', amt: '' }];
+      const num = (v) => { const n = Number(String(v === undefined || v === null ? '' : v).replace(/,/g, '').trim()); return Number.isFinite(n) ? n : 0; };
+      const box = h('div', { style: { display: 'none', marginTop: '8px' }, 'data-testid': 'confirm-pay-box' });
+      const summary = h('div', { class: 'small', style: { marginTop: '6px' }, 'data-testid': 'confirm-pay-summary' });
+      const eligible = () => (state.data.accounts || []).filter((a) => a.active !== false && a.id !== f.srcAccount && (!a.defaultSymbol || a.defaultSymbol === sym) && !['貸款', '應收', '應付'].includes(a.type));
+      const paintSummary = () => {
+        const total = num(f.srcQty), others = f.pays.reduce((sum, x) => sum + (x.acct ? num(x.amt) : 0), 0);
+        const left = Math.round((total - others) * 100) / 100;
+        const main = accountById(f.srcAccount);
+        summary.textContent = !(total > 0) ? '先在上面填這次的總金額' : left > 0 ? `「${main ? main.name : ''}」付剩下的 ${money(left, sym, { noMask: true })}` : '其他帳戶加起來要少於總金額';
+        summary.style.color = total > 0 && left <= 0 ? 'var(--bad)' : '';
+      };
+      const paintRows = () => {
+        const list = eligible();
+        mount(box, f.pays.map((ln, i) => {
+          if (ln.acct && !list.some((a) => a.id === ln.acct)) ln.acct = '';
+          const amt = h('input', { type: 'text', inputmode: 'decimal', value: ln.amt, placeholder: '金額', 'aria-label': `其他付款第 ${i + 1} 個金額`, 'data-testid': 'confirm-pay-amt', style: { maxWidth: '100px' }, oninput: (e) => { ln.amt = e.target.value; paintSummary(); } });
+          const sel = h('select', { 'aria-label': `其他付款第 ${i + 1} 個帳戶`, 'data-testid': 'confirm-pay-acct', onchange: (e) => { ln.acct = e.target.value; paintSummary(); } },
+            [h('option', { value: '' }, '選帳戶')].concat(list.map((a) => h('option', { value: a.id, selected: a.id === ln.acct }, `${a.name}（${money(balanceOf(a.id, sym), sym, { noMask: true })}）`))));
+          const all = h('button', { type: 'button', class: 'chip chip-sm', title: '填入這個帳戶的全部餘額（不超過還沒付的金額）', 'data-testid': 'confirm-pay-all', onclick: () => {
+            if (!ln.acct) return;
+            const others = f.pays.reduce((sum, x, j) => sum + (j === i || !x.acct ? 0 : num(x.amt)), 0);
+            const v = Math.min(num(balanceOf(ln.acct, sym)), num(f.srcQty) - others - 1);
+            if (v > 0) { ln.amt = String(Math.round(v * 100) / 100); amt.value = ln.amt; paintSummary(); }
+          } }, '用完餘額');
+          const del = f.pays.length > 1 ? h('button', { type: 'button', class: 'icon-btn', 'aria-label': `刪除其他付款第 ${i + 1} 個`, onclick: () => { f.pays.splice(i, 1); paintRows(); } }, icon('x')) : null;
+          return h('div', { class: 'row-flex', style: { gap: '6px', alignItems: 'center', marginBottom: '6px' } }, h('div', { class: 'grow', style: { minWidth: 0 } }, sel), amt, all, del);
+        }), f.pays.length < 3 ? h('button', { type: 'button', class: 'chip', 'data-testid': 'confirm-pay-add', onclick: () => { f.pays.push({ acct: '', amt: '' }); paintRows(); } }, icon('plus'), '再加一個付款方式') : null, summary);
+        paintSummary();
+      };
+      paintPays = () => { if (f.payOn) paintRows(); };
+      const toggle = h('label', { class: 'check' }, h('input', { type: 'checkbox', 'data-testid': 'confirm-pay-toggle', onchange: (e) => { f.payOn = e.target.checked; box.style.display = f.payOn ? '' : 'none'; if (f.payOn) paintRows(); } }),
+        '混合付款（還有用其他帳戶付一部分，例如街口幣、點數折抵）');
+      parts.push(h('div', { class: 'field' }, toggle, box)); // 不用 fld（它外層是 label，裡面再放勾選框和按鈕會互相干擾）；錯誤訊息顯示在最上面的紅色提示
+      f.repaintPays = paintPays;
+    }
     mount(body, banner, ...parts);
   }
   const save = h('button', { class: 'btn btn-primary', type: 'button', 'data-testid': 'confirm-save', onclick: async (e) => {
@@ -354,11 +394,16 @@ function openSimpleConfirm(group) {
       try {
         const params = { id: first.id, requestId: api.newRequestId() };
         if (!isGroup) params.trade = { date: f.date, srcQty: f.srcQty === '' ? undefined : f.srcQty, dstQty: f.dstQty === '' ? undefined : f.dstQty, srcAccount: f.srcAccount, dstAccount: f.dstAccount };
+        if (!isGroup && f.payOn) {
+          const used = f.pays.filter((x) => x.acct || String(x.amt).trim() !== '');
+          if (!used.length) { showErr('payments', '請選其他付款的帳戶並填金額，或取消勾選「混合付款」'); return; }
+          params.trade.payments = used.map((x) => ({ account: x.acct, amount: String(x.amt).replace(/,/g, '').trim() }));
+        }
         if (!isGroup && first.type === '轉帳') params.trade.dstQty = params.trade.srcQty; // 轉帳：轉入金額跟轉出一樣
         await api.call('confirmPending', params);
         sheet.close(); removePendingLocal(group); refreshInBackground(); toast('已確認入帳');
       } catch (err) {
-        if (err.code === 'VALIDATION' && err.details && err.details.errors) err.details.errors.forEach((x) => showErr(x.field, x.message));
+        if (err.code === 'VALIDATION' && err.details && err.details.errors) err.details.errors.forEach((x) => showErr(/^pay\d/.test(x.field) ? 'payments' : x.field, x.message));
         else { banner.style.display = ''; mount(banner, errorText(err)); }
       }
     });

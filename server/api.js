@@ -2816,12 +2816,55 @@ var FinApi = (function () {
           }
           // 確認時可以順便改備註（例如持股信託每月確認時寫上分配股數、剩餘現金）；一組多筆的確認沒有 trade，不受影響
           if (p.trade && str(p.trade.note)) patch.note = FinValidate.safeText(str(p.trade.note));
+          // 混合付款：這次有一部分用其他帳戶付（例如街口幣、LINE POINTS 折抵）。金額填的是這次的總額，
+          // 其他帳戶各付多少另外記成同一組的「支出」，原本這筆（主要付款帳戶）付剩下的；清單上合成一列「混合付款」。
+          // 全部檢查過才寫入，不會只確認到一半
+          var extraLegs = [], paidTotal = null;
+          var cpays = row.type === '支出' && p.trade && Array.isArray(p.trade.payments) ? p.trade.payments.filter(function (pp) { return pp && (str(pp.account) || str(pp.amount)); }) : [];
+          if (cpays.length) {
+            var pfail = function (field, msg) { return FinFail('VALIDATION', msg, { errors: [{ field: field, message: msg }], warnings: [] }); };
+            if (cpays.length > 3) throw pfail('payments', '混合付款最多再加 3 個付款帳戶');
+            var mainAcct = patch.srcAccount || row.srcAccount, psym = row.srcSymbol;
+            var pInst = c.instruments[psym], pDec = pInst ? pInst.decimals : 0;
+            var totalQty = patch.srcQty !== undefined ? patch.srcQty : row.srcQty;
+            if (!(totalQty > 0)) throw pfail('srcQty', '混合付款要先填這次的總金額');
+            var tUnits = FinMoney.toUnits(totalQty, pDec), pSum = 0, seenP = {};
+            seenP[mainAcct] = true;
+            var payDate = patch.date || row.date, payNote = patch.note !== undefined ? patch.note : row.note;
+            cpays.forEach(function (pp, i) {
+              var pid = str(pp.account), pa = c.accounts[pid], pre = '其他付款第 ' + (i + 1) + ' 個：';
+              if (!pa) throw pfail('pay' + i + 'Acct', pre + '請選擇付款帳戶');
+              if (pa.active === false) throw pfail('pay' + i + 'Acct', pre + '帳戶「' + pa.name + '」已停用');
+              if (['貸款', '應收', '應付'].indexOf(pa.type) >= 0) throw pfail('pay' + i + 'Acct', pre + '不能用「' + pa.type + '」帳戶付款');
+              if (pa.defaultSymbol && pa.defaultSymbol !== psym) throw pfail('pay' + i + 'Acct', pre + '帳戶「' + pa.name + '」的幣別是 ' + pa.defaultSymbol + '，跟這筆的 ' + psym + ' 不同');
+              if (seenP[pid]) throw pfail('pay' + i + 'Acct', pre + (pid === mainAcct ? '跟主要付款帳戶一樣' : '付款帳戶重複了'));
+              seenP[pid] = true;
+              var amt = Number(pp.amount);
+              if (!(amt > 0)) throw pfail('pay' + i + 'Amt', pre + '金額要大於 0');
+              if (!FinMoney.fitsDecimals(amt, pDec)) throw pfail('pay' + i + 'Amt', pre + psym + ' 最多 ' + pDec + ' 位小數');
+              pSum += FinMoney.toUnits(amt, pDec);
+              var pr = FinValidate.validateTransaction({ type: '支出', date: payDate, srcAccount: pid, srcSymbol: psym, srcQty: amt, categoryId: row.categoryId, merchant: row.merchant, note: payNote, tags: row.tags }, validationCtx(c, null));
+              if (!pr.ok) throw pfail('pay' + i + 'Acct', pre + ((pr.errors[0] || {}).message || '資料不正確'));
+              extraLegs.push(pr.tx);
+            });
+            if (pSum >= tUnits) throw pfail('payments', '其他付款加起來要少於總額（全部用同一個帳戶付的話，直接選那個帳戶就好）');
+            paidTotal = totalQty;
+            patch.srcQty = FinMoney.fromUnits(tUnits - pSum, pDec);
+            patch.groupId = row.groupId || row.id;
+          }
           FinRepo.updateRow('transactions', row._row, patch);
           FinRepo.audit('確認', 'transactions', row.id, (row.recurringId ? '定期確認入帳：' : '確認入帳：') + summarizeTx(row), env.device);
+          if (extraLegs.length) {
+            var xIds = FinRepo.nextIds('transactions', extraLegs.length);
+            extraLegs.forEach(function (lg, i) { lg.id = xIds[i]; lg.groupId = patch.groupId; lg.status = '有效'; lg.createdAt = now; lg.updatedAt = now; });
+            FinRepo.append('transactions', extraLegs);
+            FinRepo.audit('新增', 'transactions', xIds[0], '確認時混合付款，其他帳戶 ' + extraLegs.length + ' 筆：' + extraLegs.map(summarizeTx).join('；'), env.device);
+          }
           // 各月預估：實際付了多少就記到那個月，明年同一期就用這個金額
           var etpl = row.recurringId ? FinRepo.findById('recurring', row.recurringId) : null;
           if (etpl && !etpl._bad) {
             var paid = row.type === '收入' ? (patch.dstQty !== undefined ? patch.dstQty : row.dstQty) : (patch.srcQty !== undefined ? patch.srcQty : row.srcQty);
+            if (paidTotal !== null) paid = paidTotal; // 混合付款：帳單金額是總額，不是主要帳戶付的那一部分
             var learned = FinRecurring.learnMonthEstimate(etpl, patch.date || row.date, paid);
             if (learned !== null && learned !== String(etpl.monthEstimates || '')) {
               FinRepo.updateRow('recurring', etpl._row, { monthEstimates: learned, updatedAt: now });
@@ -2829,6 +2872,7 @@ var FinApi = (function () {
             }
           }
           var oo = pub(row); Object.keys(patch).forEach(function (k) { oo[k] = patch[k]; }); out.push(oo);
+          extraLegs.forEach(function (lg) { out.push(pub(lg)); });
         }
         var res = { transactions: out };
         if (requestId) cachePut('req:' + requestId, JSON.stringify(res), 600);

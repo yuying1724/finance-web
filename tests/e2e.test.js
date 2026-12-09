@@ -1033,6 +1033,59 @@ test('定期「每N天」：表單選每 N 天＋從實際付款日起算，列�
   });
 });
 
+test('確認入帳：可以混合付款（街口幣折抵一部分、信用卡付剩下的），存檔後清單合成一列', { skip }, async () => {
+  await withApp({}, async (a) => {
+    const { page, s } = a;
+    const be = s.backend;
+    const today = be.ctx.FinDates.today(Date.now());
+    const card = be.call('upsertAccount', { account: { name: '街口商務卡', type: '信用卡', defaultSymbol: 'TWD' } }).data.account.id;
+    const coin = be.call('upsertAccount', { account: { name: '街口幣', type: '點數', defaultSymbol: 'TWD' } }).data.account.id;
+    assert.ok(be.call('addTransaction', { tx: { type: '調整', date: today, dstAccount: coin, dstSymbol: 'TWD', dstQty: 132, note: '開帳' } }).ok);
+    const cat = be.call('bootstrap').data.categories.find((c) => c.name === '水電瓦斯' && c.type === '支出').id;
+    const r = be.call('upsertRecurring', { recurring: { name: '租屋處-電費', freq: '每N個月', days: [2], holiday: '不調整', startDate: today, type: '支出', srcAccount: card, srcSymbol: 'TWD', srcQty: 4232, categoryId: cat, mode: '提醒確認', anchor: '實際日期' } });
+    assert.ok(r.ok, JSON.stringify(r));
+    const rid = r.data.recurring.id;
+    assert.equal(be.ctx.FinRecurringJob.runDaily(be.state.clock.now).created, 1);
+    await a.login(); await page.waitForSelector('[data-testid=networth]');
+    await a.tab('todo');
+    await page.click('[data-testid=pending-item]:has-text("租屋處-電費") [data-testid=confirm-pending]');
+    await page.waitForSelector('.sheet [data-testid=confirm-pay-toggle]');
+    assert.equal(await page.locator('.sheet [data-testid=confirm-pay-box]').isVisible(), false, '沒勾之前不顯示');
+    await page.check('.sheet [data-testid=confirm-pay-toggle]');
+    await page.waitForSelector('.sheet [data-testid=confirm-pay-acct]:visible');
+    // 沒選帳戶就按確認：擋下來
+    await page.click('.sheet [data-testid=confirm-save]');
+    await page.waitForFunction(() => /請選其他付款的帳戶並填金額/.test(document.querySelector('.sheet')?.innerText || ''));
+    // 主要付款帳戶不會出現在其他付款的選單裡
+    const optTexts = await page.locator('.sheet [data-testid=confirm-pay-acct] option').allInnerTexts();
+    assert.ok(optTexts.some((x) => /街口幣（NT\$132）/.test(x)), optTexts.join('|'));
+    assert.ok(!optTexts.some((x) => /街口商務卡/.test(x)));
+    await page.selectOption('.sheet [data-testid=confirm-pay-acct]', coin);
+    await page.click('.sheet [data-testid=confirm-pay-all]'); // 用完餘額
+    assert.equal(await page.inputValue('.sheet [data-testid=confirm-pay-amt]'), '132');
+    assert.match(await page.locator('.sheet [data-testid=confirm-pay-summary]').innerText(), /「街口商務卡」付剩下的 NT\$4,100/);
+    // 改總額，摘要跟著變
+    await page.fill('.sheet [data-testid=confirm-amount]', '4300');
+    assert.match(await page.locator('.sheet [data-testid=confirm-pay-summary]').innerText(), /付剩下的 NT\$4,168/);
+    await page.fill('.sheet [data-testid=confirm-amount]', '4232');
+    await page.click('.sheet [data-testid=confirm-save]');
+    await page.waitForSelector('.sheet', { state: 'detached' });
+    let legs = [];
+    for (let i = 0; i < 50 && legs.length < 2; i++) { await page.waitForTimeout(100); legs = be.call('listTransactions', { filters: { categoryId: cat }, limit: 20 }).data.items.filter((x) => x.status === '有效'); }
+    legs.sort((x, y) => (x.id < y.id ? -1 : 1));
+    assert.deepEqual(legs.map((x) => [x.srcAccount, x.srcQty, x.recurringId]), [[card, 4100, rid], [coin, 132, '']]);
+    assert.equal(new Set(legs.map((x) => x.groupId)).size, 1);
+    assert.equal(be.call('bootstrap').data.balances.find((x) => x.accountId === coin), undefined, '街口幣用完歸零');
+    // 交易清單：合成一列「混合付款」
+    await a.tab('tx');
+    await page.waitForSelector('[data-testid=split-row]');
+    assert.match(await page.locator('[data-testid=split-row]').first().innerText(), /混合付款[\s\S]*街口商務卡＋街口幣[\s\S]*NT\$4,232/);
+    // 待辦不再有這筆
+    await a.tab('todo');
+    assert.equal(await page.locator('[data-testid=pending-item]:has-text("租屋處-電費")').count(), 0);
+  });
+});
+
 test('待辦頁：到期的待確認與 7 天內的信用卡帳單在「現在要處理」、底部分頁顯示件數；還沒到日子的另外列；定期頁只留範本', { skip }, async () => {
   await withApp({}, async (a) => {
     const { page, s } = a;
