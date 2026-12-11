@@ -2701,7 +2701,7 @@ var FinApi = (function () {
       return FinRepo.withLock(function () {
         var c = loadContext(env.now);
         var r = FinDividends.run(c, env);
-        return { created: r.created.map(pub), waiting: r.waiting, skipped: r.skipped, errors: r.errors };
+        return { created: r.created.map(pub), waiting: r.waiting, skipped: r.skipped, errors: r.errors, refreshed: r.refreshed || [] };
       });
     },
   };

@@ -338,7 +338,7 @@ var FinRecurringJob = (function () {
     var c = FinApi.loadContext(now);
     var gen = generateDue(c, env);
     var summary = { created: gen.created.length, skipped: gen.skipped.length };
-    try { var dv = FinDividends.run(c, env); summary.dividends = dv.created.length; if (dv.errors.length) summary.dividendErrors = dv.errors; } catch (e) { summary.dividendsError = e.message; }
+    try { var dv = FinDividends.run(c, env); summary.dividends = dv.created.length; summary.dividendsRefreshed = (dv.refreshed || []).length; if (dv.errors.length) summary.dividendErrors = dv.errors; } catch (e) { summary.dividendsError = e.message; }
     try { var pdr = FinDividends.resolvePayDates(c, env); summary.payDatesUpdated = pdr.updated.length; if (pdr.errors.length) summary.payDateErrors = pdr.errors; } catch (e) { summary.payDatesError = e.message; }
     try { summary.fundingReminders = sendFundingReminders(c, env); } catch (e) { summary.fundingRemindersError = e.message; }
     try { summary.settlementReminders = sendSettlementReminders(c, env); } catch (e) { summary.settlementRemindersError = e.message; }
