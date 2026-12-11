@@ -438,3 +438,54 @@ test('發放日：網頁端查到的交給後端（setDividendPayDates），只�
   r = b.call('setDividendPayDates', { items: [{ symbol: '0056', exDate: '2026-10-16', payDate: '2026-11-12' }] });
   assert.equal(r.data.updated.length, 0, '確認過發放日的不再被改');
 });
+
+test('股息重新估算：除息日前的定期定額買入晚幾天才確認，隔天排程把待確認股息的股數、金額、備註跟著改；自己改過金額的不動', () => {
+  const b = fresh('2026-11-01');
+  const broker = b.acct('元大-證券', '證券');
+  const cma = b.acct('元大-CMA', '銀行');
+  assert.ok(b.call('upsertBrokerSettings', { broker: { accountId: broker, market: '台股', feeRate: 0.001425, feeDiscount: 1, feeCurrency: 'TWD', buySettleDays: 2, sellSettleDays: 2, calendar: '台灣', settleAccountId: cma, dividendAccountId: cma } }).ok);
+  b.inst({ symbol: '00850', name: '元大臺灣ESG永續', type: 'ETF' });
+  b.inst({ symbol: '00878', name: '國泰永續高股息', type: 'ETF' });
+  b.add({ type: '調整', date: '2026-11-01', dstAccount: cma, dstSymbol: 'TWD', dstQty: 3000000, categoryId: '' });
+  const buy = (sym, date, qty, amt) => b.add({ type: '買入', date, settleDate: date, srcAccount: cma, srcSymbol: 'TWD', srcQty: amt, dstAccount: broker, dstSymbol: sym, dstQty: qty, amount: amt, fee: 0, tax: 0 });
+  buy('00850', '2026-11-02', 14246, 1100000);
+  buy('00878', '2026-11-02', 20000, 500000);
+  feeds(b, { twse: [
+    { Date: '1151120', Code: '00850', Name: '元大臺灣ESG永續', Exdividend: '息', CashDividend: '1' },
+    { Date: '1151120', Code: '00878', Name: '國泰永續高股息', Exdividend: '息', CashDividend: '1.25' },
+  ] });
+  // 11/20 除息日：照當時的持股產生預估
+  at(b, '2026-11-20', 7);
+  assert.equal(b.ctx.FinRecurringJob.runDaily(b.mock.state.clock.now).dividends, 2);
+  let d = Object.fromEntries(pendingDivs(b).map((t) => [t.relatedSymbol, t]));
+  assert.deepEqual([d['00850'].amount, d['00850'].fee, d['00850'].tax, d['00850'].dstQty], [14246, 10, 0, 14236]);
+  assert.deepEqual([d['00878'].amount, d['00878'].tax, d['00878'].dstQty], [25000, 528, 24462]);
+  // 00878 的金額自己改過（改成沒扣二代健保）
+  const dd = b.call('listTransactions', { filters: { includeVoid: true }, limit: 50 }).data.items.find((t) => t.id === d['00878'].id);
+  assert.ok(b.call('updateTransaction', { id: dd.id, expectedUpdatedAt: dd.updatedAt, tx: Object.assign({}, dd, { tax: 0, dstQty: 24990 }) }).ok);
+  // 11/22 才補記（確認）除息日前 11/16 成交的 17 股、以及除息日當天買的 5 股（不算）；兩檔都各多買
+  at(b, '2026-11-22', 9);
+  buy('00850', '2026-11-16', 17, 1410);
+  buy('00850', '2026-11-20', 5, 420);
+  buy('00878', '2026-11-16', 100, 2300);
+  // 11/23 排程：00850 重新估算成 14,263 股；00878 改過金額所以不動
+  at(b, '2026-11-23', 7);
+  const sum = b.ctx.FinRecurringJob.runDaily(b.mock.state.clock.now);
+  assert.equal(sum.dividends, 0);
+  assert.equal(sum.dividendsRefreshed, 1);
+  d = Object.fromEntries(pendingDivs(b).map((t) => [t.relatedSymbol, t]));
+  assert.deepEqual([d['00850'].amount, d['00850'].fee, d['00850'].tax, d['00850'].dstQty, d['00850'].status], [14263, 10, 0, 14253, '待確認']);
+  assert.match(d['00850'].note, /^自動股息：元大臺灣ESG永續　除息日 2026-11-20，每股 1 元 × 14263 股（稅前 14263－匯費 10，/);
+  assert.deepEqual([d['00878'].amount, d['00878'].tax, d['00878'].dstQty], [25000, 0, 24990], '自己改過金額的不重新估算');
+  assert.match(d['00878'].note, /× 20000 股/);
+  // 再跑一次不會重複改；「檢查股息」按鈕也會回報
+  const again = b.call('checkDividends').data;
+  assert.deepEqual(again.refreshed, []);
+  // 跨過二代健保門檻也會跟著算：再補 6,000 股 → 20,263 股，稅前 20,263 要扣 2.11%
+  buy('00850', '2026-11-18', 6000, 480000);
+  const r3 = b.call('checkDividends').data;
+  assert.deepEqual(r3.refreshed.map((x) => [x.symbol, x.fromShares, x.toShares]), [['00850', 14263, 20263]]);
+  d = Object.fromEntries(pendingDivs(b).map((t) => [t.relatedSymbol, t]));
+  assert.deepEqual([d['00850'].amount, d['00850'].fee, d['00850'].tax, d['00850'].dstQty], [20263, 10, 428, 19825]);
+  assert.match(d['00850'].note, /× 20263 股（稅前 20263－匯費 10－二代健保 428，/);
+});

@@ -149,7 +149,7 @@ var FinSchema = (function () {
     ENUMS: ENUMS, ENABLED_TX_TYPES: ENABLED_TX_TYPES, LIABILITY_TYPES: LIABILITY_TYPES, TABLES: TABLES,
     OPTION_LISTS: OPTION_LISTS, OPTIONS_SHEET: OPTIONS_SHEET, SHEET_ORDER: SHEET_ORDER, headers: headers, colOf: colOf,
     DB_VERSION: 1,
-    APP_VERSION: '0.9.90',
+    APP_VERSION: '0.9.91',
   };
   return api;
 })();
@@ -5774,7 +5774,7 @@ var FinApi = (function () {
       return FinRepo.withLock(function () {
         var c = loadContext(env.now);
         var r = FinDividends.run(c, env);
-        return { created: r.created.map(pub), waiting: r.waiting, skipped: r.skipped, errors: r.errors };
+        return { created: r.created.map(pub), waiting: r.waiting, skipped: r.skipped, errors: r.errors, refreshed: r.refreshed || [] };
       });
     },
   };
@@ -6270,6 +6270,43 @@ var FinDividends = (function () {
   }
 
   /**
+   * 重新估算還沒確認的自動股息：產生預估之後，除息日前的持股又變了就跟著改。
+   * 常見情況：定期定額的買入在除息日前成交，但你過幾天才按「確認」，產生預估那天它還是「待確認」、沒算進股數。
+   * 只動「待確認、自動產生、金額還是當初預估的那個數字」的股息（你自己改過金額的不碰）；回傳 [{id, symbol, exDate, fromShares, toShares, net}]
+   */
+  function refreshEstimates(c, env) {
+    var out = [], now = ts(env.now);
+    c.txRows.forEach(function (t) {
+      if (t.type !== '股息' || t.status !== '待確認' || t.recurringId || !t.relatedSymbol || !t.plannedDate) return;
+      var note = String(t.note || '');
+      if (note.indexOf('自動股息') !== 0) return;
+      var m = /每股 ([\d.]+) 元 × ([\d.]+) 股（稅前 (\d+)[^，）]*/.exec(note);
+      if (!m) return;
+      var cash = Number(m[1]), oldShares = Number(m[2]), oldGross = Number(m[3]);
+      // 備註上寫的是當初預估的數字；交易上的稅前／匯費／二代健保／實收只要有一個跟備註不一樣，就是你改過了：不碰
+      var fm = /匯費 (\d+)/.exec(m[0]), tm = /二代健保 (\d+)/.exec(m[0]);
+      var oldFee = fm ? Number(fm[1]) : 0, oldTax = tm ? Number(tm[1]) : 0, oldNet = oldGross - oldFee - oldTax;
+      if (!(cash > 0) || Number(t.amount) !== oldGross || (Number(t.fee) || 0) !== oldFee || (Number(t.tax) || 0) !== oldTax || Number(t.dstQty) !== oldNet) return;
+      var shares = 0;
+      holdersAsOf(c, t.relatedSymbol, FinDates.addDays(t.plannedDate, -1)).forEach(function (hh) { shares += hh.qty; });
+      if (!(shares > 0) || shares === oldShares) return;
+      var e = estimate(c, shares, cash);
+      if (!(e.net > 0)) return;
+      var row = FinRepo.findById('transactions', t.id);
+      if (!row || row.status !== '待確認') return;
+      var parts = ['稅前 ' + e.gross];
+      if (e.fee) parts.push('匯費 ' + e.fee);
+      if (e.tax) parts.push('二代健保 ' + e.tax);
+      var newNote = note.replace(m[0], '每股 ' + m[1] + ' 元 × ' + shares + ' 股（' + parts.join('－'));
+      FinRepo.updateRow('transactions', row._row, { amount: e.gross, fee: e.fee, tax: e.tax, dstQty: e.net, note: newNote, updatedAt: now });
+      FinRepo.audit('修改', 'transactions', t.id, '股息重新估算：' + t.relatedSymbol + '（除息日 ' + t.plannedDate + '）' + oldShares + ' 股 → ' + shares + ' 股，預估 ' + oldNet + ' → ' + e.net, env.device || 'scheduler');
+      t.amount = e.gross; t.fee = e.fee; t.tax = e.tax; t.dstQty = e.net; t.note = newNote; t.updatedAt = now;
+      out.push({ id: t.id, symbol: t.relatedSymbol, exDate: t.plannedDate, fromShares: oldShares, toShares: shares, net: e.net });
+    });
+    return out;
+  }
+
+  /**
    * 把公告併入記憶，並為到了除息日的持股產生待確認股息。
    * announcements 省略時自己去抓。回傳 {created:[交易], waiting:[...], skipped:[...], errors:[...]}
    */
@@ -6277,6 +6314,9 @@ var FinDividends = (function () {
     var fetched = announcements ? { items: announcements, errors: [] } : fetchAnnouncements();
     var seen = loadSeen();
     var today = c.today;
+    // 0. 之前產生的預估：除息日前的持股後來有變（晚確認的買入）就重新估算
+    var refreshed = [];
+    try { refreshed = refreshEstimates(c, env); } catch (x) { try { Logger.log('股息重新估算失敗：' + x); } catch (y) { /* ignore */ } }
     // 1. 只記住你有建立標的的台股／ETF 公告（避免把全市場幾百筆都存起來）
     fetched.items.forEach(function (a) {
       if (!isTwEquity(c.instruments[a.symbol])) return;
@@ -6333,7 +6373,7 @@ var FinDividends = (function () {
       }), FinMail.dividendDetected);
     }
     if (fetched.errors.length) { try { Logger.log('股息公告抓取失敗：' + fetched.errors.join('；')); } catch (x) { /* ignore */ } }
-    return { created: created, waiting: waiting, skipped: skipped, errors: fetched.errors };
+    return { created: created, waiting: waiting, skipped: skipped, errors: fetched.errors, refreshed: refreshed };
   }
 
   // ---------- 實際發放日 ----------
@@ -6531,7 +6571,7 @@ var FinDividends = (function () {
     return out;
   }
 
-  return { run: run, upcoming: upcoming, resolvePayDates: resolvePayDates, applyPayDates: applyPayDates, etfPayDate: etfPayDate, stockPayDate: stockPayDate, PAY_MARK: PAY_MARK, fetchAnnouncements: fetchAnnouncements, rocToIso: rocToIso, estimate: estimate, addMonthsToDate: addMonthsToDate, holdersAsOf: holdersAsOf, PROP_KEY: PROP_KEY };
+  return { run: run, refreshEstimates: refreshEstimates, upcoming: upcoming, resolvePayDates: resolvePayDates, applyPayDates: applyPayDates, etfPayDate: etfPayDate, stockPayDate: stockPayDate, PAY_MARK: PAY_MARK, fetchAnnouncements: fetchAnnouncements, rocToIso: rocToIso, estimate: estimate, addMonthsToDate: addMonthsToDate, holdersAsOf: holdersAsOf, PROP_KEY: PROP_KEY };
 })();
 
 // ==================== server/recurring.js ====================
@@ -6875,7 +6915,7 @@ var FinRecurringJob = (function () {
     var c = FinApi.loadContext(now);
     var gen = generateDue(c, env);
     var summary = { created: gen.created.length, skipped: gen.skipped.length };
-    try { var dv = FinDividends.run(c, env); summary.dividends = dv.created.length; if (dv.errors.length) summary.dividendErrors = dv.errors; } catch (e) { summary.dividendsError = e.message; }
+    try { var dv = FinDividends.run(c, env); summary.dividends = dv.created.length; summary.dividendsRefreshed = (dv.refreshed || []).length; if (dv.errors.length) summary.dividendErrors = dv.errors; } catch (e) { summary.dividendsError = e.message; }
     try { var pdr = FinDividends.resolvePayDates(c, env); summary.payDatesUpdated = pdr.updated.length; if (pdr.errors.length) summary.payDateErrors = pdr.errors; } catch (e) { summary.payDatesError = e.message; }
     try { summary.fundingReminders = sendFundingReminders(c, env); } catch (e) { summary.fundingRemindersError = e.message; }
     try { summary.settlementReminders = sendSettlementReminders(c, env); } catch (e) { summary.settlementRemindersError = e.message; }
