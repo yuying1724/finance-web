@@ -790,6 +790,18 @@ var FinApi = (function () {
         var ls2 = c.loanByAccount[x.accountId]; r.fundingAccountId = (ls2 && ls2.payAccountId) || '';
       }
       rows.push(r);
+      // 定期「轉帳」：轉出那邊扣（上面那一列），轉入的帳戶也要算進帳（例如每月 15 日富邦→永豐大戶，隔天永豐大戶再轉出去）。
+      // 轉進信用卡／貸款／應付這類負債帳戶的不列（那是還款，負債帳戶不看「夠不夠扣」）
+      if (x.kind === '定期') {
+        var ttpl = tplById[x.recurringId];
+        var tdst = ttpl && ttpl.type === '轉帳' && ttpl.dstAccount && ttpl.dstAccount !== ttpl.srcAccount ? c.accounts[ttpl.dstAccount] : null;
+        if (tdst && FinSchema.LIABILITY_TYPES.indexOf(tdst.type) < 0) {
+          var sameSym = (ttpl.dstSymbol || r.symbol) === r.symbol;
+          var inAmt = sameSym ? r.amount : (ttpl.dstQty === '' || ttpl.dstQty === null || ttpl.dstQty === undefined ? null : Number(ttpl.dstQty));
+          rows.push({ date: r.date, kind: '定期', name: r.name, amount: inAmt, symbol: ttpl.dstSymbol || r.symbol, direction: 'in', overdue: false, estimated: r.estimated,
+            recurringId: x.recurringId, fundingAccountId: tdst.id, transferIn: true });
+        }
+      }
     });
     // 信用卡本期預估：本期到目前為止刷的（含結帳日前刷、可能列入下期的那幾筆），這期帳單的繳款日落在範圍內才列
     cardOv.items.forEach(function (k) {
@@ -824,6 +836,21 @@ var FinApi = (function () {
         : (tpl ? tpl.name : (t.note || t.type)) + '（待確認）';
       rows.push({ date: d, kind: '待確認', name: name, amount: Number(qty) > 0 ? Number(qty) : null, symbol: sym, direction: isIn ? 'in' : 'out',
         overdue: false, estimated: true, txId: t.id, fundingAccountId: acct });
+    });
+    // 已產生、還沒確認的「轉帳」（提醒確認的定期轉帳）：自己的帳戶之間搬錢，轉出那邊扣、轉入那邊加；日期已過的當作今天。
+    // 轉進負債帳戶（繳卡費、還貸款）的不列，那些已經由「信用卡帳單／貸款」那幾列算過
+    c.txRows.forEach(function (t) {
+      if (t.status !== '待確認' || t.type !== '轉帳' || t.groupId || !t.srcAccount || !t.dstAccount || t.srcAccount === t.dstAccount) return;
+      var sa = c.accounts[t.srcAccount], da = c.accounts[t.dstAccount];
+      if (!sa || !da || FinSchema.LIABILITY_TYPES.indexOf(sa.type) >= 0 || FinSchema.LIABILITY_TYPES.indexOf(da.type) >= 0) return;
+      var si = c.instruments[t.srcSymbol], di = c.instruments[t.dstSymbol];
+      if (!si || si.type !== '法幣' || !di || di.type !== '法幣') return;
+      var d = t.date < c.today ? c.today : t.date;
+      if (d > to) return;
+      var tpl = tplById[t.recurringId];
+      var name = (tpl ? tpl.name : (t.note || '轉帳')) + '（待確認）';
+      rows.push({ date: d, kind: '待確認', name: name, amount: Number(t.srcQty) > 0 ? Number(t.srcQty) : null, symbol: t.srcSymbol, direction: 'out', overdue: false, estimated: true, txId: t.id, fundingAccountId: sa.id });
+      rows.push({ date: d, kind: '待確認', name: name, amount: Number(t.dstQty) > 0 ? Number(t.dstQty) : null, symbol: t.dstSymbol, direction: 'in', overdue: false, estimated: true, txId: t.id, fundingAccountId: da.id, transferIn: true });
     });
     rows.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.direction === b.direction ? 0 : a.direction === 'in' ? -1 : 1); });
 

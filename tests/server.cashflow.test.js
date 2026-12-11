@@ -130,3 +130,56 @@ test('對帳紀錄：調整交易的日期算「上次對帳」；餘額相符�
   assert.ok(b.call('markReconciled', { accountId: bank, date: '2026-09-15' }).ok);
   assert.equal(b.call('bootstrap').data.reconciled[bank], '2026-10-09');
 });
+
+test('定期轉帳：轉出的帳戶扣、轉入的帳戶也算進帳（前一天轉進來、隔天再轉出去不會被當成不夠）；轉進信用卡的不列；待確認的轉帳兩邊都算', () => {
+  const b = fresh('2026-12-11');
+  const fubon = b.acct('富邦-綜存', '銀行');
+  const dawho = b.acct('永豐-大戶', '銀行');
+  const rent = b.acct('永豐-房租存戶', '銀行');
+  const interest = b.acct('永豐-利息存戶', '銀行');
+  const card = b.acct('永豐卡', '信用卡');
+  const adj = (acct, qty) => assert.ok(b.call('addTransaction', { tx: { type: '調整', date: '2026-12-01', dstAccount: acct, dstSymbol: 'TWD', dstQty: qty, categoryId: '' } }).ok);
+  adj(fubon, 30000); adj(dawho, 3453);
+  const rec = (o) => { const r = b.call('upsertRecurring', { recurring: Object.assign({ freq: '每月', holiday: '不調整', type: '轉帳', srcSymbol: 'TWD', dstSymbol: 'TWD', mode: '自動入帳' }, o) }); assert.ok(r.ok, JSON.stringify(r)); return r.data.recurring.id; };
+  // 12/15 富邦 → 永豐大戶 22,000；12/16 永豐大戶 → 房租存戶 22,000；12/20 富邦 → 永豐卡 5,000（還款，不算永豐卡的進帳）
+  const rIn = rec({ name: '[轉帳]富邦→永豐大戶', days: [15], startDate: '2026-12-15', srcAccount: fubon, dstAccount: dawho, srcQty: 22000, dstQty: 22000 });
+  rec({ name: '[轉帳]永豐大戶→房租存戶', days: [16], startDate: '2026-12-16', srcAccount: dawho, dstAccount: rent, srcQty: 22000, dstQty: 22000 });
+  rec({ name: '[轉帳]富邦→永豐卡', days: [20], startDate: '2026-12-20', srcAccount: fubon, dstAccount: card, srcQty: 5000, dstQty: 5000 });
+  let cf = b.call('getCashflow', { days: 7 }).data;
+  const grp = (id) => cf.accounts.find((a) => a.accountId === id);
+  // 永豐大戶：12/15 先進 22,000，12/16 再出 22,000 → 夠
+  assert.deepEqual(grp(dawho).items.map((r) => [r.date, r.direction, r.amount, r.balanceAfter]), [['2026-12-15', 'in', 22000, 25453], ['2026-12-16', 'out', 22000, 3453]]);
+  assert.equal(grp(dawho).shortfall, 0);
+  assert.equal(grp(dawho).items[0].transferIn, true);
+  assert.equal(grp(dawho).items[0].recurringId, rIn);
+  // 富邦：轉出照扣
+  assert.deepEqual(grp(fubon).items.map((r) => [r.date, r.direction, r.amount, r.balanceAfter]), [['2026-12-15', 'out', 22000, 8000]]);
+  // 房租存戶：只有進帳
+  assert.deepEqual(grp(rent).items.map((r) => [r.direction, r.amount, r.balanceAfter]), [['in', 22000, 22000]]);
+  assert.equal(b.call('bootstrap').data.cashAlert.short.length, 0, '首頁／待辦不再提醒永豐大戶不夠');
+  // 30 天：富邦還要還卡費 5,000（12/20），永豐卡不會多一列「進帳」；1/15、1/16 那一輪也照算
+  cf = b.call('getCashflow', { days: 40 }).data;
+  assert.ok(!grp(card) || grp(card).items.every((r) => r.direction !== 'in'), '轉進信用卡的不列成進帳');
+  assert.deepEqual(grp(fubon).items.map((r) => [r.date, r.amount]), [['2026-12-15', 22000], ['2026-12-20', 5000], ['2027-01-15', 22000], ['2027-01-20', 5000]]);
+  assert.equal(grp(fubon).shortDate, '2027-01-15', '富邦自己不夠還是會提醒');
+  assert.deepEqual(grp(dawho).items.map((r) => [r.date, r.direction, r.balanceAfter]), [['2026-12-15', 'in', 25453], ['2026-12-16', 'out', 3453], ['2027-01-15', 'in', 25453], ['2027-01-16', 'out', 3453]]);
+  // 真的不夠的情況還是會抓到：永豐大戶 12/14 先要轉出 5,000（比進帳早一天）
+  rec({ name: '[轉帳]永豐大戶→利息存戶', days: [14], startDate: '2026-12-14', srcAccount: dawho, dstAccount: interest, srcQty: 5000, dstQty: 5000 });
+  cf = b.call('getCashflow', { days: 7 }).data;
+  assert.equal(grp(dawho).shortDate, '2026-12-14');
+  assert.equal(grp(dawho).shortfall, 1547);
+  // 待確認的轉帳（提醒確認、已產生）：兩邊都算，日期已過當作今天
+  const b2 = fresh('2026-12-11');
+  const a1 = b2.acct('樂天銀行', '銀行'), a2 = b2.acct('永豐-利息存戶', '銀行');
+  assert.ok(b2.call('addTransaction', { tx: { type: '調整', date: '2026-12-01', dstAccount: a1, dstSymbol: 'TWD', dstQty: 10, categoryId: '' } }).ok);
+  const r2 = b2.call('upsertRecurring', { recurring: { name: '[轉帳]樂天利息→永豐利息存戶', freq: '每月', days: [10], holiday: '不調整', startDate: '2026-12-10', type: '轉帳', srcAccount: a1, srcSymbol: 'TWD', srcQty: 15, dstAccount: a2, dstSymbol: 'TWD', dstQty: 15, mode: '提醒確認' } });
+  assert.ok(r2.ok, JSON.stringify(r2));
+  b2.mock.state.clock.now = new Date('2026-12-10T07:00:00+08:00').getTime();
+  assert.equal(b2.ctx.FinRecurringJob.runDaily(b2.mock.state.clock.now).created, 1);
+  b2.mock.state.clock.now = new Date('2026-12-11T09:00:00+08:00').getTime(); b2.login();
+  const cf2 = b2.call('getCashflow', { days: 7 }).data;
+  const g1 = cf2.accounts.find((a) => a.accountId === a1), g2 = cf2.accounts.find((a) => a.accountId === a2);
+  assert.deepEqual(g1.items.map((r) => [r.date, r.kind, r.direction, r.amount, r.balanceAfter]), [['2026-12-11', '待確認', 'out', 15, -5]]);
+  assert.deepEqual(g2.items.map((r) => [r.date, r.kind, r.direction, r.amount, r.balanceAfter]), [['2026-12-11', '待確認', 'in', 15, 15]]);
+  assert.equal(g1.shortfall, 5);
+});
