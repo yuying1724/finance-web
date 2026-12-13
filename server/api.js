@@ -2196,6 +2196,104 @@ var FinApi = (function () {
     },
   };
 
+  /**
+   * 工作台用的訂閱清單（唯讀，跟 workbenchTodo 同一把金鑰）：訂閱的正本在財務的「定期」，工作台只讀來顯示和提醒。
+   *  - 哪些算訂閱：類型是「支出」、分類（或它的上層分類）名稱有「訂閱」兩個字的定期範本。
+   *  - 停用、或結束日已過的範本也列出來（canceled＝true），工作台當「已取消」顯示。
+   *  - 每月金額：依頻率換算成每月，外幣用目前匯率換成基準幣別（monthlyBase；換不到就是 null）。
+   *  - 已付總額：這個範本產生、而且已經入帳（有效）的交易加總，換成基準幣別（paidBase）。
+   *  - untemplated：最近 400 天分類是訂閱、但不是從定期範本產生的交易，依商家（沒有就用備註）合併，給搬資料時比對用。
+   * 只回訂閱需要的欄位；扣款帳戶只給名稱。
+   */
+  function subscriptionCategoryIds(c) {
+    var ids = {};
+    c.categoryRows.forEach(function (cat) {
+      var parent = cat.parentId ? c.categories[cat.parentId] : null;
+      if (/訂閱/.test(String(cat.name || '')) || (parent && /訂閱/.test(String(parent.name || '')))) ids[cat.id] = true;
+    });
+    return ids;
+  }
+  function categoryPath(c, id) {
+    var cat = c.categories[id];
+    if (!cat) return '';
+    var parent = cat.parentId ? c.categories[cat.parentId] : null;
+    return parent ? parent.name + '>' + cat.name : cat.name;
+  }
+  function perMonthFactor(tpl) {
+    var n = String(tpl.days || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean).length || 1;
+    switch (tpl.freq) {
+      case '每週': return n * 52 / 12;
+      case '每月': return n;
+      case '每季': return n / 3;
+      case '每年': return n / 12;
+      case '每N個月': { var m = FinRecurring.intervalMonths(tpl); return m ? 1 / m : 0; }
+      case '每N天': { var d = FinRecurring.intervalDays(tpl); return d ? 365.25 / 12 / d : 0; }
+      default: return 0;
+    }
+  }
+  function freqLabel(tpl) {
+    if (tpl.freq === '每N個月' || tpl.freq === '每N天') { var l = FinRecurring.intervalLabel(tpl); return l ? '每 ' + l : tpl.freq; }
+    return tpl.freq || '';
+  }
+  function workbenchSubscriptions(c) {
+    var subCats = subscriptionCategoryIds(c);
+    var next = recurringNext(c);
+    var dec = c.instruments[c.base] ? c.instruments[c.base].decimals : 0;
+    function toBase(v, symbol) {
+      v = Number(v) || 0;
+      if (!v) return 0;
+      if (!symbol || symbol === c.base) return v;
+      var up = FinValuation.unitPrice(symbol, c.instruments, c.prices, c.base, 0);
+      return up === null ? null : v * up;
+    }
+    function round(v) { return v === null ? null : FinMoney.round(v, dec); }
+    var items = c.recurringRows.filter(function (t) { return t.type === '支出' && subCats[t.categoryId]; }).map(function (tpl) {
+      var symbol = tpl.srcSymbol || c.base;
+      var amount = Number(tpl.srcQty) || 0;
+      var n = next[tpl.id];
+      var ended = !!(tpl.endDate && tpl.endDate < c.today);
+      var canceled = tpl.active === false || ended;
+      var mb = toBase(amount * perMonthFactor(tpl), symbol);
+      var paid = 0, paidCount = 0, paidOk = true, lastPaid = '';
+      c.txRows.forEach(function (t) {
+        if (t.recurringId !== tpl.id || t.status !== '有效') return;
+        var b = toBase(t.srcQty, t.srcSymbol || c.base);
+        if (b === null) paidOk = false; else paid += b;
+        paidCount++;
+        if (t.date > lastPaid) lastPaid = t.date;
+      });
+      var acct = c.accounts[tpl.srcAccount];
+      return {
+        id: tpl.id, name: tpl.name, amount: amount, symbol: symbol, freq: freqLabel(tpl), mode: tpl.mode,
+        category: categoryPath(c, tpl.categoryId), account: acct ? acct.name : '',
+        startDate: tpl.startDate || '', endDate: tpl.endDate || '', canceled: canceled,
+        nextDate: !canceled && n ? n.date : '', nextAmount: !canceled && n ? n.amount : null, nextSymbol: !canceled && n ? n.symbol : '', pending: !canceled && n ? !!n.pending : false,
+        monthlyBase: canceled ? 0 : round(mb), paidBase: paidOk ? round(paid) : null, paidCount: paidCount, lastPaid: lastPaid,
+        note: String(tpl.note || '').slice(0, 200),
+      };
+    });
+    var since = FinDates.addDays(c.today, -400);
+    var loose = {};
+    c.txRows.forEach(function (t) {
+      if (t.status !== '有效' || t.type !== '支出' || t.recurringId || !subCats[t.categoryId] || t.date < since || t.date > c.today) return;
+      var key = String(t.merchant || t.note || categoryPath(c, t.categoryId)).trim().slice(0, 60);
+      var g = loose[key] || (loose[key] = { name: key, category: categoryPath(c, t.categoryId), count: 0, lastDate: '', amount: 0, symbol: t.srcSymbol || c.base });
+      g.count++;
+      if (t.date >= g.lastDate) { g.lastDate = t.date; g.amount = Number(t.srcQty) || 0; g.symbol = t.srcSymbol || c.base; }
+    });
+    var untemplated = Object.keys(loose).map(function (k) { return loose[k]; }).sort(function (a, b) { return a.lastDate < b.lastDate ? 1 : -1; });
+    return { today: c.today, base: c.base, items: items, untemplated: untemplated };
+  }
+
+  /** 工作台連結（唯讀）：訂閱清單。跟 workbenchTodo 一樣不用登入，但要有效的工作台連結金鑰。 */
+  H.workbenchSubscriptions = {
+    auth: false,
+    fn: function (p, env) {
+      if (!FinWbLink.check(p.key)) throw FinFail('AUTH_FAILED', '工作台連結金鑰無效（請在財務試算表重新產生）');
+      return workbenchSubscriptions(loadContext(env.now));
+    },
+  };
+
   /** 已實現分析：from／to 不填＝全部 */
   H.realizedReport = {
     fn: function (p, env) {
@@ -3114,5 +3212,5 @@ var FinApi = (function () {
     }
   }
 
-  return { handle: handle, actions: Object.keys(H), loadContext: loadContext, computeAll: computeAll, installmentSchedules: installmentSchedules, cashflow: cashflow, pushSummary: pushSummary };
+  return { handle: handle, actions: Object.keys(H), loadContext: loadContext, computeAll: computeAll, installmentSchedules: installmentSchedules, cashflow: cashflow, pushSummary: pushSummary, workbenchSubscriptions: workbenchSubscriptions };
 })();

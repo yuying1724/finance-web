@@ -81,7 +81,7 @@ function menuWorkbenchLink() {
     var act = u.alert('工作台連結', '目前已啟用（金鑰產生於 ' + st.createdAt + '）。\n\n按「是」重新產生金鑰（舊的立刻失效，要到工作台換新的）；按「否」停用連結；按「取消」離開。', u.ButtonSet.YES_NO_CANCEL);
     if (act === u.Button.NO) { FinWbLink.disable(); alert_('已停用', '工作台已經讀不到財務待辦了。要再連結就重新產生金鑰。'); return; }
     if (act !== u.Button.YES) return;
-  } else if (u.alert('工作台連結', '產生一組金鑰給「個人工作台」，讓工作台總覽和早上推播顯示財務的待辦摘要（只能讀待辦，不能改任何資料）。要產生嗎？', u.ButtonSet.OK_CANCEL) !== u.Button.OK) return;
+  } else if (u.alert('工作台連結', '產生一組金鑰給「個人工作台」，讓工作台總覽和早上推播顯示財務的待辦摘要，訂閱頁讀財務的訂閱清單（只能讀，不能改任何資料）。要產生嗎？', u.ButtonSet.OK_CANCEL) !== u.Button.OK) return;
   var key = FinWbLink.generate(FinClock.now());
   alert_('工作台連結金鑰（只會顯示這一次）', '金鑰：\n' + key + '\n\n請到工作台試算表選單「財務系統連結：設定／測試」，貼上這邊的後端網址（財務網站登入畫面「連線設定」裡的 /exec 網址）和這組金鑰。關掉這個視窗後就看不到了；忘記的話重新產生一組即可。');
 }
