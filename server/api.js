@@ -2188,6 +2188,19 @@ var FinApi = (function () {
     },
   };
 
+  /**
+   * 工作台連結（唯讀）：「個人工作台」的後端用金鑰來拿待辦摘要（跟推播同一套「現在要處理」），顯示在工作台總覽和早上推播。
+   * 不用登入，但要有效的工作台連結金鑰（試算表選單產生；只存雜湊）。只回件數、各行文字和今天日期。
+   */
+  H.workbenchTodo = {
+    auth: false,
+    fn: function (p, env) {
+      if (!FinWbLink.check(p.key)) throw FinFail('AUTH_FAILED', '工作台連結金鑰無效（請在財務試算表重新產生）');
+      var s = pushSummary(loadContext(env.now));
+      return { count: s.count, lines: s.lines, today: s.today };
+    },
+  };
+
   /** 已實現分析：from／to 不填＝全部 */
   H.realizedReport = {
     fn: function (p, env) {

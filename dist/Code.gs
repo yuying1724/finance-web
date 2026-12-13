@@ -149,7 +149,7 @@ var FinSchema = (function () {
     ENUMS: ENUMS, ENABLED_TX_TYPES: ENABLED_TX_TYPES, LIABILITY_TYPES: LIABILITY_TYPES, TABLES: TABLES,
     OPTION_LISTS: OPTION_LISTS, OPTIONS_SHEET: OPTIONS_SHEET, SHEET_ORDER: SHEET_ORDER, headers: headers, colOf: colOf,
     DB_VERSION: 1,
-    APP_VERSION: '0.9.93',
+    APP_VERSION: '0.9.94',
   };
   return api;
 })();
@@ -3070,6 +3070,44 @@ var FinPush = (function () {
     ensureTrigger: ensureTrigger, load: load, save: save, DEFAULT_HOUR: DEFAULT_HOUR, SUBS_PROP: SUBS_PROP };
 })();
 
+// ==================== server/wblink.js ====================
+/**
+ * 工作台連結（唯讀）：讓「個人工作台」的後端讀「現在要處理」的待辦摘要（總覽的財務待辦卡、早上推播用）。
+ *  - 金鑰只顯示一次（試算表選單「工作台連結：產生金鑰」），這裡只存雜湊在 Script Properties（WB_LINK_HASH）；
+ *    重新產生＝舊金鑰立刻失效；「停用」＝刪掉雜湊，工作台就讀不到了。
+ *  - 只開放讀待辦摘要（workbenchTodo），不能寫入、也讀不到其他資料。
+ */
+var FinWbLink = (function () {
+  var HASH_PROP = 'WB_LINK_HASH', AT_PROP = 'WB_LINK_AT';
+  function props() { return PropertiesService.getScriptProperties(); }
+  function toHex(bytes) { var out = ''; for (var i = 0; i < bytes.length; i++) { var b = bytes[i] & 0xff; out += (b < 16 ? '0' : '') + b.toString(16); } return out; }
+  function sha256Hex(str) { return toHex(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, str)); }
+  function randomHex(n) { var out = ''; while (out.length < n) out += Utilities.getUuid().replace(/-/g, ''); return out.slice(0, n); }
+  function constEq(a, b) {
+    a = String(a); b = String(b);
+    var diff = a.length === b.length ? 0 : 1, n = Math.max(a.length, b.length);
+    for (var i = 0; i < n; i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+    return diff === 0;
+  }
+
+  /** 產生新金鑰（舊的立刻失效）；回傳金鑰本身，只有這一次看得到 */
+  function generate(nowMs) {
+    var key = randomHex(48);
+    props().setProperty(HASH_PROP, sha256Hex(key));
+    props().setProperty(AT_PROP, FinDates.timestamp(nowMs));
+    return key;
+  }
+  function disable() { props().deleteProperty(HASH_PROP); props().deleteProperty(AT_PROP); }
+  function status() { var at = props().getProperty(AT_PROP); return { enabled: !!props().getProperty(HASH_PROP), createdAt: at || '' }; }
+  function check(key) {
+    var h = props().getProperty(HASH_PROP);
+    key = String(key || '');
+    if (!h || !/^[a-f0-9]{48}$/.test(key)) return false;
+    return constEq(sha256Hex(key), h);
+  }
+  return { generate: generate, disable: disable, status: status, check: check, HASH_PROP: HASH_PROP };
+})();
+
 // ==================== server/api.js ====================
 /**
  * API：所有請求走 POST { action, params, session }；回應 { ok, data, session? } 或 { ok:false, error:{code,message,details?} }。
@@ -5258,6 +5296,19 @@ var FinApi = (function () {
       if (!sub || sub.active === false) throw FinFail('AUTH_FAILED', '推播裝置碼無效，請重新開啟通知');
       var s = pushSummary(loadContext(env.now));
       return { title: s.title, body: s.body, count: s.count, today: s.today };
+    },
+  };
+
+  /**
+   * 工作台連結（唯讀）：「個人工作台」的後端用金鑰來拿待辦摘要（跟推播同一套「現在要處理」），顯示在工作台總覽和早上推播。
+   * 不用登入，但要有效的工作台連結金鑰（試算表選單產生；只存雜湊）。只回件數、各行文字和今天日期。
+   */
+  H.workbenchTodo = {
+    auth: false,
+    fn: function (p, env) {
+      if (!FinWbLink.check(p.key)) throw FinFail('AUTH_FAILED', '工作台連結金鑰無效（請在財務試算表重新產生）');
+      var s = pushSummary(loadContext(env.now));
+      return { count: s.count, lines: s.lines, today: s.today };
     },
   };
 
@@ -7705,8 +7756,25 @@ function onOpen() {
     .addItem('登出所有裝置', 'menuSignOutAll')
     .addItem('安裝排程（匯率、定期交易、提醒信、每週備份）', 'menuInstallTriggers')
     .addItem('立即備份到雲端硬碟', 'menuBackupNow')
+    .addItem('工作台連結：產生金鑰／停用', 'menuWorkbenchLink')
     .addItem('檢查目前狀態', 'menuStatus')
     .addToUi();
+}
+
+/**
+ * 工作台連結：產生給「個人工作台」用的唯讀金鑰（只顯示一次），或停用。
+ * 拿到金鑰後，到工作台試算表選單「財務系統連結：設定／測試」貼上這邊的後端網址和金鑰。
+ */
+function menuWorkbenchLink() {
+  var u = ui_();
+  var st = FinWbLink.status();
+  if (st.enabled) {
+    var act = u.alert('工作台連結', '目前已啟用（金鑰產生於 ' + st.createdAt + '）。\n\n按「是」重新產生金鑰（舊的立刻失效，要到工作台換新的）；按「否」停用連結；按「取消」離開。', u.ButtonSet.YES_NO_CANCEL);
+    if (act === u.Button.NO) { FinWbLink.disable(); alert_('已停用', '工作台已經讀不到財務待辦了。要再連結就重新產生金鑰。'); return; }
+    if (act !== u.Button.YES) return;
+  } else if (u.alert('工作台連結', '產生一組金鑰給「個人工作台」，讓工作台總覽和早上推播顯示財務的待辦摘要（只能讀待辦，不能改任何資料）。要產生嗎？', u.ButtonSet.OK_CANCEL) !== u.Button.OK) return;
+  var key = FinWbLink.generate(FinClock.now());
+  alert_('工作台連結金鑰（只會顯示這一次）', '金鑰：\n' + key + '\n\n請到工作台試算表選單「財務系統連結：設定／測試」，貼上這邊的後端網址（財務網站登入畫面「連線設定」裡的 /exec 網址）和這組金鑰。關掉這個視窗後就看不到了；忘記的話重新產生一組即可。');
 }
 
 function ui_() { return SpreadsheetApp.getUi(); }
