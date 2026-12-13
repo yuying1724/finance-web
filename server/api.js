@@ -2401,83 +2401,6 @@ var FinApi = (function () {
     },
   };
 
-  // ---------- 一次性整理（0.9.95）：把目前所有的「分類待確認」清掉，之後只算新的 ----------
-  // 跟逐筆按「沒問題」一樣：只拿掉備註開頭那幾個字，每筆記一列稽核。先把交易編號和原本的備註存進 Script Properties
-  // （CATCHECK_CLEANUP_V1_BAK_n，可用 undoCategoryCleanup 還原），存好才動資料；只會執行一次（CATCHECK_CLEANUP_V1 記時間與筆數）。
-  var CATFIX_PROP = 'CATCHECK_CLEANUP_V1', CATFIX_BAK = 'CATCHECK_CLEANUP_V1_BAK_', CATFIX_MAX = 60, CATFIX_UNTIL = '2026-12-20', CATFIX_CHUNK = 8000;
-  function catfixProps() { return PropertiesService.getScriptProperties(); }
-  function catfixState() { var v = catfixProps().getProperty(CATFIX_PROP); if (!v) return null; try { return JSON.parse(v); } catch (e) { return null; } }
-  function catfixBackup() {
-    var out = '', i = 0, part;
-    while ((part = catfixProps().getProperty(CATFIX_BAK + i)) !== null && part !== undefined) { out += part; i++; }
-    if (!out) return [];
-    try { var list = JSON.parse(out); return Array.isArray(list) ? list : []; } catch (e) { throw FinFail('DATA_BAD', '分類待確認的備份讀不出來，沒有執行'); }
-  }
-  function catfixSaveBackup(list) {
-    var text = JSON.stringify(list), n = 0;
-    for (var i = 0; i < text.length; i += CATFIX_CHUNK) { catfixProps().setProperty(CATFIX_BAK + n, text.slice(i, i + CATFIX_CHUNK)); n++; }
-    while (catfixProps().getProperty(CATFIX_BAK + n) !== null && catfixProps().getProperty(CATFIX_BAK + n) !== undefined) { catfixProps().deleteProperty(CATFIX_BAK + n); n++; }
-  }
-  /**
-   * dryRun=true 只回目前有幾筆，不動資料。已經執行過就回 { already:true, count, at }，不會再跑。
-   * 筆數超過 CATFIX_MAX（比預期的 20 筆左右多很多）就不執行。中途失敗重跑：備份會接著累加，不會蓋掉前面存好的。
-   */
-  function categoryCleanup(nowMs, device, dryRun) {
-    return FinRepo.withLock(function () {
-      var done = catfixState();
-      if (done) return { already: true, count: done.count, at: done.at };
-      var c = loadContext(nowMs);
-      var rows = c.txRows.filter(isCategoryCheck);
-      if (dryRun) return { dryRun: true, count: rows.length };
-      if (rows.length > CATFIX_MAX) throw FinFail('VALIDATION', '分類待確認有 ' + rows.length + ' 筆，比預期多很多，沒有執行');
-      var backup = catfixBackup(), seen = {};
-      backup.forEach(function (x) { seen[x.id] = true; });
-      rows.forEach(function (r) { if (!seen[r.id]) { backup.push({ id: r.id, note: String(r.note || '') }); seen[r.id] = true; } });
-      catfixSaveBackup(backup); // 先存好原本的備註，才動資料
-      var now = ts(nowMs);
-      rows.forEach(function (r) {
-        var row = loadTxForWrite(c, r.id);
-        if (!isCategoryCheck(row)) return;
-        FinRepo.updateRow('transactions', row._row, { note: stripCategoryCheck(row.note), updatedAt: now });
-        FinRepo.audit('修改', 'transactions', row.id, '分類確認沒問題（拿掉「分類待確認」；一次整理）', device || '系統');
-      });
-      var state = { at: now, count: backup.length };
-      catfixProps().setProperty(CATFIX_PROP, JSON.stringify(state));
-      return { count: state.count, at: state.at };
-    });
-  }
-  /** 還原一次性整理：備註還是「當時拿掉前綴後的樣子」的交易才改回原本的備註（之後自己改過的不動）。回 { restored, skipped } */
-  function undoCategoryCleanup(nowMs) {
-    return FinRepo.withLock(function () {
-      var state = catfixState();
-      if (!state) throw FinFail('NOT_FOUND', '還沒有執行過一次性整理');
-      if (state.undoneAt) return { already: true, restored: state.restored || 0, skipped: state.skipped || 0 };
-      var c = loadContext(nowMs), now = ts(nowMs), restored = 0, skipped = 0;
-      catfixBackup().forEach(function (x) {
-        var row = FinRepo.findById('transactions', x.id);
-        if (!row || row._bad || String(row.note || '') !== stripCategoryCheck(x.note)) { skipped++; return; }
-        FinRepo.updateRow('transactions', row._row, { note: x.note, updatedAt: now });
-        FinRepo.audit('修改', 'transactions', row.id, '還原一次整理：備註加回「分類待確認」', '系統');
-        restored++;
-      });
-      void c;
-      state.undoneAt = now; state.restored = restored; state.skipped = skipped;
-      catfixProps().setProperty(CATFIX_PROP, JSON.stringify(state));
-      return { restored: restored, skipped: skipped };
-    });
-  }
-  /**
-   * 部署後由部署的人呼叫一次（不用登入）：只能做上面這件已經定好的事，回傳只有筆數與時間。
-   * 過了 CATFIX_UNTIL 這個入口就關掉（當作不支援的操作）；下一版可以整個拿掉。
-   */
-  H.categoryCleanupOnce = {
-    auth: false,
-    fn: function (p, env) {
-      if (FinDates.today(env.now) > CATFIX_UNTIL) throw FinFail('BAD_ACTION', '不支援的操作');
-      return categoryCleanup(env.now, '系統', p.dryRun === true);
-    },
-  };
-
   H.getCardRecon = {
     fn: function (p, env) { return cardReconOf(loadContext(env.now), str(p.accountId), p.closeDate); },
   };
@@ -3191,5 +3114,5 @@ var FinApi = (function () {
     }
   }
 
-  return { handle: handle, actions: Object.keys(H), loadContext: loadContext, computeAll: computeAll, installmentSchedules: installmentSchedules, cashflow: cashflow, pushSummary: pushSummary, categoryCleanup: categoryCleanup, undoCategoryCleanup: undoCategoryCleanup };
+  return { handle: handle, actions: Object.keys(H), loadContext: loadContext, computeAll: computeAll, installmentSchedules: installmentSchedules, cashflow: cashflow, pushSummary: pushSummary };
 })();

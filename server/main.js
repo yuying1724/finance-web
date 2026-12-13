@@ -86,13 +86,6 @@ function menuWorkbenchLink() {
   alert_('工作台連結金鑰（只會顯示這一次）', '金鑰：\n' + key + '\n\n請到工作台試算表選單「財務系統連結：設定／測試」，貼上這邊的後端網址（財務網站登入畫面「連線設定」裡的 /exec 網址）和這組金鑰。關掉這個視窗後就看不到了；忘記的話重新產生一組即可。');
 }
 
-/** 還原 0.9.95 的一次性整理（把清掉的「分類待確認」加回去）：需要時在 Apps Script 編輯器選這個函式執行，結果看執行記錄 */
-function restoreCategoryCleanup() {
-  var r = FinApi.undoCategoryCleanup(FinClock.now());
-  try { Logger.log('還原分類待確認：' + JSON.stringify(r)); } catch (e) { /* ignore */ }
-  return r;
-}
-
 function ui_() { return SpreadsheetApp.getUi(); }
 function alert_(title, msg) { var u = ui_(); u.alert(title, msg, u.ButtonSet.OK); }
 
