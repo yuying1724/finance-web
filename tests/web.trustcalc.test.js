@@ -3,8 +3,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
-const load = () => import(path.join(__dirname, '..', 'docs', 'js', 'trustcalc.js'));
+const load = () => import(pathToFileURL(path.join(__dirname, '..', 'docs', 'js', 'trustcalc.js')).href);
 
 // 持股信託帳戶的形狀（A056，假資料）：開帳＋2026/10、11 月
 const TXS = [

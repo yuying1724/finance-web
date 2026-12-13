@@ -14,7 +14,17 @@ const skip = playwright ? false : '未安裝 Playwright，略過瀏覽器測試�
 const { startDevServer } = require('../tools/dev-server.js');
 
 let browser;
-test.before(async () => { if (playwright) browser = await playwright.chromium.launch(); });
+// Windows 上 Playwright 自己下載的 Chromium 可能不存在或被系統的應用程式控制原則擋住：啟動失敗時改用系統內建的 Edge。
+// 兩個都開不起來就照樣失敗（不會悄悄略過）。
+async function launchBrowser() {
+  try { return await playwright.chromium.launch(); } catch (e) {
+    if (process.platform !== 'win32') throw e;
+    try { return await playwright.chromium.launch({ channel: 'msedge' }); } catch (e2) {
+      throw new Error('瀏覽器開不起來。內建 Chromium：' + e.message.split('\n')[0] + '；系統 Edge：' + e2.message.split('\n')[0]);
+    }
+  }
+}
+test.before(async () => { if (playwright) browser = await launchBrowser(); });
 test.after(async () => { if (browser) await browser.close(); });
 
 async function open(opts = {}) {
@@ -22,7 +32,7 @@ async function open(opts = {}) {
   const ctx = await browser.newContext({ viewport: opts.viewport || { width: 390, height: 844 }, locale: 'zh-TW', hasTouch: true, isMobile: !opts.desktop, serviceWorkers: 'block' });
   if (opts.initScript) await ctx.addInitScript(opts.initScript); // 每個頁面載入前先跑（例如模擬推播 API）
   const page = await ctx.newPage();
-  page.setDefaultTimeout(15000);
+  page.setDefaultTimeout(30000); // 電腦忙的時候登入後等首頁偶爾會超過 15 秒，放寬等待時間（檢查內容不變）
   const errors = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));

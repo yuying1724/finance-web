@@ -3,8 +3,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
-const load = () => import(path.join(__dirname, '..', 'docs', 'js', 'retcalc.js'));
+const load = () => import(pathToFileURL(path.join(__dirname, '..', 'docs', 'js', 'retcalc.js')).href);
 
 test('retPct：損益 ÷ 成本，兩位小數，正的帶 +、負的帶 -', async () => {
   const { retPct } = await load();
