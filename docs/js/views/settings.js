@@ -172,7 +172,7 @@ function pushCard() {
             catch (err) { toast(errorText(err), { kind: 'bad' }); reloadPush(); }
           });
         } }, '發送測試通知')),
-      h('p', { class: 'muted small', style: { margin: '6px 0 0' } }, '每天在這個時段檢查一次：有 7 天內可能不夠扣款的帳戶、7 天內到期的卡費、到期的待確認或明天要交割，才會推一則；沒事就不推。點通知會打開「待辦」。'));
+      h('p', { class: 'muted small', style: { margin: '6px 0 0' } }, '每天在這個時段檢查一次：有 7 天內可能不夠扣款的帳戶、7 天內到期的卡費、到期的待確認、上一期還沒對帳的卡費、分類待確認或明天要交割，才會推一則；沒事就不推。點通知會打開「待辦」。'));
   } else {
     const sel = hourSel(st.hour, () => {});
     body = h('div', null,
@@ -187,7 +187,7 @@ function pushCard() {
           });
         } }, '開啟')),
       h('div', { class: 'relock-row' }, h('span', { class: 'grow small' }, '每天推播的時間'), sel),
-      h('p', { class: 'muted small', style: { margin: '6px 0 0' } }, '開啟後，每天在這個時段有待辦（不夠扣款、卡費到期、待確認、交割）才會推一則通知到這支裝置。只在這支裝置生效；換手機要重新開啟。'));
+      h('p', { class: 'muted small', style: { margin: '6px 0 0' } }, '開啟後，每天在這個時段有待辦（不夠扣款、卡費到期、待確認、還沒對帳、分類待確認、交割）才會推一則通知到這支裝置。只在這支裝置生效；換手機要重新開啟。'));
   }
   return h('div', { class: 'card', 'data-testid': 'push-card' }, h('h2', null, '通知'), body);
 }

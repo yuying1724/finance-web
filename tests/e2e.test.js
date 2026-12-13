@@ -1086,6 +1086,57 @@ test('確認入帳：可以混合付款（街口幣折抵一部分、信用卡�
   });
 });
 
+test('待辦頁「要核對」：上一期還沒對帳的卡（按對帳開那一期）、分類待確認（沒問題就拿掉、改分類開編輯）；徽章和首頁都有提示', { skip }, async () => {
+  await withApp({}, async (a) => {
+    const { page, s } = a;
+    const be = s.backend;
+    const today = be.ctx.FinDates.today(Date.now());
+    const day = (n) => be.ctx.FinDates.addDays(today, n);
+    const dom = (d) => Number(d.slice(8, 10));
+    const before = be.call('bootstrap').data;
+    const base = (before.cardReconDue || []).length;
+    const bank = be.call('upsertAccount', { account: { name: '核對測試銀行', type: '銀行', defaultSymbol: 'TWD' } }).data.account.id;
+    const card = be.call('upsertAccount', { account: { name: '核對測試卡', type: '信用卡', defaultSymbol: 'TWD' } }).data.account.id;
+    // 結帳日是 5 天前、繳款日 20 天後（不會進「現在要處理」），上一期有一筆消費、還沒填銀行金額
+    assert.ok(be.call('upsertCardSettings', { card: { accountId: card, statementDay: dom(day(-5)), dueDay: dom(day(20)), limit: 50000, payAccountId: bank } }).ok);
+    const food = before.categories.find((c) => c.name === '午餐' && c.type === '支出').id;
+    assert.ok(be.call('addTransaction', { tx: { type: '調整', date: day(-40), dstAccount: bank, dstSymbol: 'TWD', dstQty: 100000 } }).ok);
+    assert.ok(be.call('addTransaction', { tx: { type: '支出', date: day(-12), srcAccount: card, srcSymbol: 'TWD', srcQty: 456, categoryId: food } }).ok);
+    const c1 = be.call('addTransaction', { tx: { type: '支出', date: day(-2), srcAccount: bank, srcSymbol: 'TWD', srcQty: 77, categoryId: food, merchant: '核對超商', note: '分類待確認；補登原文' } }).data.tx;
+    const c2 = be.call('addTransaction', { tx: { type: '支出', date: day(-1), srcAccount: bank, srcSymbol: 'TWD', srcQty: 88, categoryId: food, merchant: '核對寶雅', note: '分類待確認' } }).data.tx;
+    await a.login(); await page.waitForSelector('[data-testid=networth]');
+    // 首頁提示
+    await page.waitForSelector('[data-testid=check-notice]');
+    assert.match(await page.locator('[data-testid=check-notice]').innerText(), /要核對：[\s\S]*2 筆分類待確認/);
+    assert.equal(await page.locator('[data-testid=check-notice]').getAttribute('href'), '#/todo');
+    await a.tab('todo');
+    await page.waitForSelector('[data-testid=todo-check]');
+    assert.match(await page.locator('[data-testid=todo-check]').innerText(), new RegExp(`要核對（${base + 3}）`));
+    const reconRow = page.locator('[data-testid=todo-recon][data-card="核對測試卡"]');
+    assert.match(await reconRow.innerText(), /核對測試卡 這期還沒對帳[\s\S]*還沒填銀行帳單金額/);
+    assert.equal(await page.locator('[data-testid=todo-catcheck]').count(), 2);
+    assert.equal(await page.locator('[data-testid=todo-catcheck]').first().getAttribute('data-tx'), c2.id, '新到舊');
+    // 對帳：打開那一期的對帳畫面
+    await reconRow.locator('[data-testid=todo-recon-open]').click();
+    await page.waitForSelector('.sheet');
+    await page.waitForFunction(() => /信用卡對帳/.test(document.querySelector('.sheet').innerText) && /456/.test(document.querySelector('.sheet').innerText));
+    await page.click('.sheet [aria-label="關閉"]'); await page.waitForSelector('.sheet', { state: 'detached' });
+    // 沒問題：這筆消失，後端備註拿掉「分類待確認」，分類不變
+    await page.locator(`[data-testid=todo-catcheck][data-tx="${c1.id}"] [data-testid=todo-catcheck-ok]`).click();
+    await page.waitForFunction((id) => !document.querySelector(`[data-testid=todo-catcheck][data-tx="${id}"]`), c1.id);
+    for (let i = 0; i < 50 && (be.call('bootstrap').data.categoryChecks || []).some((t) => t.id === c1.id); i++) await page.waitForTimeout(100);
+    const list = be.call('listTransactions', {}).data;
+    const rows = list.items || list.transactions || list;
+    const saved = rows.find((t) => t.id === c1.id);
+    assert.equal(saved.note, '補登原文'); assert.equal(saved.categoryId, food);
+    // 改分類：開編輯畫面，備註已經拿掉那幾個字
+    await page.locator(`[data-testid=todo-catcheck][data-tx="${c2.id}"] [data-testid=todo-catcheck-edit]`).click();
+    await page.waitForSelector('.sheet');
+    assert.equal(await page.locator('.sheet input[placeholder="例如：和同事聚餐"]').inputValue(), '', '備註的「分類待確認」已先拿掉');
+    await page.click('.sheet [aria-label="關閉"]'); await page.waitForSelector('.sheet', { state: 'detached' });
+  });
+});
+
 test('待辦頁：到期的待確認與 7 天內的信用卡帳單在「現在要處理」、底部分頁顯示件數；還沒到日子的另外列；定期頁只留範本', { skip }, async () => {
   await withApp({}, async (a) => {
     const { page, s } = a;
@@ -1098,6 +1149,7 @@ test('待辦頁：到期的待確認與 7 天內的信用卡帳單在「現在�
     assert.ok(be.call('upsertCardSettings', { card: { accountId: card, statementDay: dom(day(-5)), dueDay: dom(day(3)), limit: 50000, payAccountId: bank } }).ok);
     const food = be.call('bootstrap').data.categories.find((c) => c.name === '午餐' && c.type === '支出').id;
     assert.ok(be.call('addTransaction', { tx: { type: '支出', date: day(-12), srcAccount: card, srcSymbol: 'TWD', srcQty: 1234, categoryId: food } }).ok);
+    assert.ok(be.call('setCardRecon', { accountId: card, closeDate: day(-5), bankAmount: 1234 }).ok); // 已對帳（「要核對」另外測）
     // 今天到期的提醒確認（現在要處理）、10 天後到期的（還沒到日子：先產生再把日期延後模擬）
     const r1 = be.call('upsertRecurring', { recurring: { name: '待辦-今天', freq: '每月', days: [dom(today)], holiday: '不調整', startDate: today, type: '支出', srcAccount: bank, srcSymbol: 'TWD', srcQty: 100, categoryId: food, mode: '提醒確認' } });
     assert.ok(r1.ok, JSON.stringify(r1));
