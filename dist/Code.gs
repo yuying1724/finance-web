@@ -149,7 +149,7 @@ var FinSchema = (function () {
     ENUMS: ENUMS, ENABLED_TX_TYPES: ENABLED_TX_TYPES, LIABILITY_TYPES: LIABILITY_TYPES, TABLES: TABLES,
     OPTION_LISTS: OPTION_LISTS, OPTIONS_SHEET: OPTIONS_SHEET, SHEET_ORDER: SHEET_ORDER, headers: headers, colOf: colOf,
     DB_VERSION: 1,
-    APP_VERSION: '0.9.94',
+    APP_VERSION: '0.9.95',
   };
   return api;
 })();
@@ -4154,7 +4154,7 @@ var FinApi = (function () {
         cashAlert: cashAlert(cashflow(c, 30, cardOv, calc)), settleSoon: settleSoon(c, calc), reconciled: reconciledMap(c), quickTx: quickList(c.settings),
         installments: installmentList(c),
         recurring: c.recurringRows.map(pub), recurringNext: recurringNext(c), pendingConfirmations: pendingConfirmations(c),
-        categoryChecks: categoryChecks(c), cardReconDue: cardReconDue(c),
+        categoryChecks: categoryChecks(c),
         prices: c.priceInfo,
         balances: calc.balances.map(function (b) { return { accountId: b.accountId, symbol: b.symbol, qty: b.qty }; }),
         pending: calc.pending,
@@ -5233,7 +5233,7 @@ var FinApi = (function () {
   function shortName(name) { return String(name || '').replace(/\s*[（(]\d{4}[)）]\s*$/, '').trim(); }
   /**
    * 推播用的待辦摘要（跟待辦頁「現在要處理」同一套判斷）：7 天內可能不夠扣款的帳戶、已逾期或 7 天內到期的信用卡帳單、
-   * 今天（或已過期）的待確認、明天要交割的款項，最後是上一期還沒對帳的信用卡、分類待確認（不管幾筆算 1 件）。count＝件數（0 就不推播）；title／body 是通知的標題與內文（最多 4 行）。
+   * 今天（或已過期）的待確認、明天要交割的款項，最後是分類待確認（不管幾筆算 1 件）。信用卡還沒對帳、帳戶很久沒對帳不列（到信用卡頁、帳戶頁看）。count＝件數（0 就不推播）；title／body 是通知的標題與內文（最多 4 行）。
    */
   function pushSummary(c) {
     var calc = computeAll(c);
@@ -5258,17 +5258,12 @@ var FinApi = (function () {
     settleSoon(c, calc).filter(function (g) { return g.date <= tomorrow && g.net < 0; }).forEach(function (g) {
       count++; lines.push('• ' + (g.date === c.today ? '今天' : '明天') + ' ' + shortName(g.accountName) + ' 交割 ' + fmtAmt(-g.net, g.symbol));
     });
-    // 要核對的放最後（不急，但會每天提醒到處理完）
-    var recon = cardReconDue(c);
-    if (recon.length) {
-      count += recon.length;
-      lines.push('• 卡費還沒對帳：' + recon.map(function (r) { return shortName(r.name); }).join('、'));
-    }
+    // 分類待確認放最後（不急，但會每天提醒到處理完）
     var catN = c.txRows.filter(isCategoryCheck).length;
     if (catN) { count++; lines.push('• 分類待確認 ' + catN + ' 筆'); }
     var title = count ? '待辦提醒：' + count + ' 件' : '今天沒有待辦';
     var body = lines.slice(0, 4).join('\n') + (lines.length > 4 ? '\n…還有 ' + (lines.length - 4) + ' 項' : '');
-    return { count: count, title: title, body: body, lines: lines, today: c.today };
+    return { count: count, title: title, body: body, lines: lines, today: c.today, categoryChecks: catN };
   }
 
   /** 推播：前端 pushManager.subscribe 需要的公鑰，和這個帳號目前訂閱的裝置 */
@@ -5301,14 +5296,14 @@ var FinApi = (function () {
 
   /**
    * 工作台連結（唯讀）：「個人工作台」的後端用金鑰來拿待辦摘要（跟推播同一套「現在要處理」），顯示在工作台總覽和早上推播。
-   * 不用登入，但要有效的工作台連結金鑰（試算表選單產生；只存雜湊）。只回件數、各行文字和今天日期。
+   * 不用登入，但要有效的工作台連結金鑰（試算表選單產生；只存雜湊）。只回件數、各行文字、今天日期，和分類待確認的筆數（工作台只在有分類待確認時才顯示財務待辦卡）。
    */
   H.workbenchTodo = {
     auth: false,
     fn: function (p, env) {
       if (!FinWbLink.check(p.key)) throw FinFail('AUTH_FAILED', '工作台連結金鑰無效（請在財務試算表重新產生）');
       var s = pushSummary(loadContext(env.now));
-      return { count: s.count, lines: s.lines, today: s.today };
+      return { count: s.count, lines: s.lines, today: s.today, categoryChecks: s.categoryChecks };
     },
   };
 
@@ -5488,29 +5483,6 @@ var FinApi = (function () {
       bankAmount: bank, diff: bank === null ? null : FinMoney.round(bank - total, dec),
     };
   }
-  /**
-   * 待辦「要核對」：上一期（已結帳）還沒對帳的信用卡帳單。
-   * 這期有明細、但還沒填銀行帳單金額，或填了但跟系統合計對不上，就列出來；同一張合併帳單只列一次。
-   * 下一期結帳後，這一期就不再列（改看新的上一期）。
-   */
-  function cardReconDue(c) {
-    var out = [], seen = {};
-    c.accountRows.forEach(function (a) {
-      if (a.type !== '信用卡' || !a.active || !c.cardByAccount[a.id]) return;
-      var r;
-      try { r = cardReconOf(c, a.id, ''); } catch (e) { return; }
-      var key = r.accountIds.slice().sort().join(',') + '|' + r.period.end;
-      if (seen[key]) return;
-      seen[key] = true;
-      if (!r.lines.length) return;
-      if (r.bankAmount !== null && r.diff === 0) return;
-      out.push({ accountId: a.id, name: r.name, symbol: r.symbol, closeDate: r.period.end, dueDate: r.dueDate,
-        total: r.total, bankAmount: r.bankAmount, diff: r.diff, lineCount: r.lines.length });
-    });
-    out.sort(function (x, y) { return x.closeDate < y.closeDate ? -1 : x.closeDate > y.closeDate ? 1 : (x.name < y.name ? -1 : 1); });
-    return out;
-  }
-
   // ---------- 分類待確認 ----------
   // 補登時看不出分類的，先記最接近的分類、備註開頭寫「分類待確認；」。待辦頁列出來，確認或改好分類後把這幾個字拿掉。
   var CAT_CHECK_RE = /^\s*分類待確認\s*[；;，,:：]?\s*/;
@@ -5537,6 +5509,83 @@ var FinApi = (function () {
         var t = pub(row); t.note = note; t.updatedAt = now;
         return { tx: t };
       });
+    },
+  };
+
+  // ---------- 一次性整理（0.9.95）：把目前所有的「分類待確認」清掉，之後只算新的 ----------
+  // 跟逐筆按「沒問題」一樣：只拿掉備註開頭那幾個字，每筆記一列稽核。先把交易編號和原本的備註存進 Script Properties
+  // （CATCHECK_CLEANUP_V1_BAK_n，可用 undoCategoryCleanup 還原），存好才動資料；只會執行一次（CATCHECK_CLEANUP_V1 記時間與筆數）。
+  var CATFIX_PROP = 'CATCHECK_CLEANUP_V1', CATFIX_BAK = 'CATCHECK_CLEANUP_V1_BAK_', CATFIX_MAX = 60, CATFIX_UNTIL = '2026-12-20', CATFIX_CHUNK = 8000;
+  function catfixProps() { return PropertiesService.getScriptProperties(); }
+  function catfixState() { var v = catfixProps().getProperty(CATFIX_PROP); if (!v) return null; try { return JSON.parse(v); } catch (e) { return null; } }
+  function catfixBackup() {
+    var out = '', i = 0, part;
+    while ((part = catfixProps().getProperty(CATFIX_BAK + i)) !== null && part !== undefined) { out += part; i++; }
+    if (!out) return [];
+    try { var list = JSON.parse(out); return Array.isArray(list) ? list : []; } catch (e) { throw FinFail('DATA_BAD', '分類待確認的備份讀不出來，沒有執行'); }
+  }
+  function catfixSaveBackup(list) {
+    var text = JSON.stringify(list), n = 0;
+    for (var i = 0; i < text.length; i += CATFIX_CHUNK) { catfixProps().setProperty(CATFIX_BAK + n, text.slice(i, i + CATFIX_CHUNK)); n++; }
+    while (catfixProps().getProperty(CATFIX_BAK + n) !== null && catfixProps().getProperty(CATFIX_BAK + n) !== undefined) { catfixProps().deleteProperty(CATFIX_BAK + n); n++; }
+  }
+  /**
+   * dryRun=true 只回目前有幾筆，不動資料。已經執行過就回 { already:true, count, at }，不會再跑。
+   * 筆數超過 CATFIX_MAX（比預期的 20 筆左右多很多）就不執行。中途失敗重跑：備份會接著累加，不會蓋掉前面存好的。
+   */
+  function categoryCleanup(nowMs, device, dryRun) {
+    return FinRepo.withLock(function () {
+      var done = catfixState();
+      if (done) return { already: true, count: done.count, at: done.at };
+      var c = loadContext(nowMs);
+      var rows = c.txRows.filter(isCategoryCheck);
+      if (dryRun) return { dryRun: true, count: rows.length };
+      if (rows.length > CATFIX_MAX) throw FinFail('VALIDATION', '分類待確認有 ' + rows.length + ' 筆，比預期多很多，沒有執行');
+      var backup = catfixBackup(), seen = {};
+      backup.forEach(function (x) { seen[x.id] = true; });
+      rows.forEach(function (r) { if (!seen[r.id]) { backup.push({ id: r.id, note: String(r.note || '') }); seen[r.id] = true; } });
+      catfixSaveBackup(backup); // 先存好原本的備註，才動資料
+      var now = ts(nowMs);
+      rows.forEach(function (r) {
+        var row = loadTxForWrite(c, r.id);
+        if (!isCategoryCheck(row)) return;
+        FinRepo.updateRow('transactions', row._row, { note: stripCategoryCheck(row.note), updatedAt: now });
+        FinRepo.audit('修改', 'transactions', row.id, '分類確認沒問題（拿掉「分類待確認」；一次整理）', device || '系統');
+      });
+      var state = { at: now, count: backup.length };
+      catfixProps().setProperty(CATFIX_PROP, JSON.stringify(state));
+      return { count: state.count, at: state.at };
+    });
+  }
+  /** 還原一次性整理：備註還是「當時拿掉前綴後的樣子」的交易才改回原本的備註（之後自己改過的不動）。回 { restored, skipped } */
+  function undoCategoryCleanup(nowMs) {
+    return FinRepo.withLock(function () {
+      var state = catfixState();
+      if (!state) throw FinFail('NOT_FOUND', '還沒有執行過一次性整理');
+      if (state.undoneAt) return { already: true, restored: state.restored || 0, skipped: state.skipped || 0 };
+      var c = loadContext(nowMs), now = ts(nowMs), restored = 0, skipped = 0;
+      catfixBackup().forEach(function (x) {
+        var row = FinRepo.findById('transactions', x.id);
+        if (!row || row._bad || String(row.note || '') !== stripCategoryCheck(x.note)) { skipped++; return; }
+        FinRepo.updateRow('transactions', row._row, { note: x.note, updatedAt: now });
+        FinRepo.audit('修改', 'transactions', row.id, '還原一次整理：備註加回「分類待確認」', '系統');
+        restored++;
+      });
+      void c;
+      state.undoneAt = now; state.restored = restored; state.skipped = skipped;
+      catfixProps().setProperty(CATFIX_PROP, JSON.stringify(state));
+      return { restored: restored, skipped: skipped };
+    });
+  }
+  /**
+   * 部署後由部署的人呼叫一次（不用登入）：只能做上面這件已經定好的事，回傳只有筆數與時間。
+   * 過了 CATFIX_UNTIL 這個入口就關掉（當作不支援的操作）；下一版可以整個拿掉。
+   */
+  H.categoryCleanupOnce = {
+    auth: false,
+    fn: function (p, env) {
+      if (FinDates.today(env.now) > CATFIX_UNTIL) throw FinFail('BAD_ACTION', '不支援的操作');
+      return categoryCleanup(env.now, '系統', p.dryRun === true);
     },
   };
 
@@ -6253,7 +6302,7 @@ var FinApi = (function () {
     }
   }
 
-  return { handle: handle, actions: Object.keys(H), loadContext: loadContext, computeAll: computeAll, installmentSchedules: installmentSchedules, cashflow: cashflow, pushSummary: pushSummary };
+  return { handle: handle, actions: Object.keys(H), loadContext: loadContext, computeAll: computeAll, installmentSchedules: installmentSchedules, cashflow: cashflow, pushSummary: pushSummary, categoryCleanup: categoryCleanup, undoCategoryCleanup: undoCategoryCleanup };
 })();
 
 // ==================== server/dividends.js ====================
@@ -7775,6 +7824,13 @@ function menuWorkbenchLink() {
   } else if (u.alert('工作台連結', '產生一組金鑰給「個人工作台」，讓工作台總覽和早上推播顯示財務的待辦摘要（只能讀待辦，不能改任何資料）。要產生嗎？', u.ButtonSet.OK_CANCEL) !== u.Button.OK) return;
   var key = FinWbLink.generate(FinClock.now());
   alert_('工作台連結金鑰（只會顯示這一次）', '金鑰：\n' + key + '\n\n請到工作台試算表選單「財務系統連結：設定／測試」，貼上這邊的後端網址（財務網站登入畫面「連線設定」裡的 /exec 網址）和這組金鑰。關掉這個視窗後就看不到了；忘記的話重新產生一組即可。');
+}
+
+/** 還原 0.9.95 的一次性整理（把清掉的「分類待確認」加回去）：需要時在 Apps Script 編輯器選這個函式執行，結果看執行記錄 */
+function restoreCategoryCleanup() {
+  var r = FinApi.undoCategoryCleanup(FinClock.now());
+  try { Logger.log('還原分類待確認：' + JSON.stringify(r)); } catch (e) { /* ignore */ }
+  return r;
 }
 
 function ui_() { return SpreadsheetApp.getUi(); }

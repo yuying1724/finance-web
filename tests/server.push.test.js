@@ -112,7 +112,6 @@ test('待辦摘要：不夠扣款的帳戶、7 天內到期的卡費、今天的
   const food = b.cat('午餐');
   assert.ok(b.call('addTransaction', { tx: { type: '調整', date: '2026-10-01', dstAccount: bank, dstSymbol: 'TWD', dstQty: 1000, categoryId: '' } }).ok);
   assert.ok(b.call('addTransaction', { tx: { type: '支出', date: '2026-10-15', srcAccount: card, srcSymbol: 'TWD', srcQty: 3000, categoryId: food } }).ok); // 10/20 結帳 → 11/5 繳 3,000
-  assert.ok(b.call('setCardRecon', { accountId: card, closeDate: '2026-10-20', bankAmount: 3000 }).ok); // 已對帳（還沒對帳的提醒另外測，見 server.todo-checks）
   // 到期的待確認（今天）
   assert.ok(b.call('upsertRecurring', { recurring: { name: '健身房', freq: '每月', days: [3], holiday: '不調整', startDate: '2026-11-03', type: '支出', srcAccount: bank, srcSymbol: 'TWD', srcQty: 100, categoryId: food, mode: '提醒確認' } }).ok);
   b.ctx.FinRecurringJob.runDaily(b.state.clock.now);
@@ -146,7 +145,6 @@ test('每小時排程：到了訂閱設定的時間才推、一天一次、沒�
   const food = b.cat('午餐');
   assert.ok(b.call('addTransaction', { tx: { type: '調整', date: '2026-10-01', dstAccount: bank, dstSymbol: 'TWD', dstQty: 9000, categoryId: '' } }).ok);
   assert.ok(b.call('addTransaction', { tx: { type: '支出', date: '2026-10-15', srcAccount: card, srcSymbol: 'TWD', srcQty: 3000, categoryId: food } }).ok);
-  assert.ok(b.call('setCardRecon', { accountId: card, closeDate: '2026-10-20', bankAmount: 3000 }).ok); // 已對帳
   const sub = b.call('pushSubscribe', { ...SUB, hour: 8 }).data;
   const at = (hm) => { b.state.clock.now = new Date('2026-11-03T' + hm + ':00+08:00').getTime(); };
   const sent = [];

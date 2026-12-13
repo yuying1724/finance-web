@@ -136,7 +136,7 @@ export function renderCards(root, { subtabs }) {
       h('p', { class: 'muted small' }, '同一家銀行合併寄帳單的卡片（同「額度群組」）只顯示一筆，金額是整組加總；點進去可以看各卡明細與記繳款。')));
 }
 
-/** 首頁「待辦與未來 30 天」卡：待確認、要核對（還沒對帳的卡、分類待確認）、信用卡待繳（最近一筆）、定期扣款／貸款還款依日期列出；沒有任何項目就不顯示 */
+/** 首頁「待辦與未來 30 天」卡：待確認、要核對（分類待確認）、信用卡待繳（最近一筆）、定期扣款／貸款還款依日期列出；沒有任何項目就不顯示 */
 export function todoCard() {
   const d = state.data;
   const ov = d.cardOverview, up = d.upcoming;
@@ -150,12 +150,11 @@ export function todoCard() {
       h('div', { class: 'grow' }, h('div', { class: 't' }, `${pending} 筆待確認`), h('div', { class: 's' }, '到「待辦」確認金額後入帳')),
       h('div', { class: 'amt muted' }, icon('right')))));
   }
-  const reconN = (d.cardReconDue || []).length, catN = (d.categoryChecks || []).length;
-  if (reconN || catN) {
-    const parts = [reconN ? `${reconN} 張卡這期還沒對帳` : '', catN ? `${catN} 筆分類待確認` : ''].filter(Boolean);
+  const catN = (d.categoryChecks || []).length;
+  if (catN) {
     rows.push(h('li', null, h('a', { class: 'item', href: '#/todo', 'data-testid': 'check-notice' },
       h('div', { class: 'ico' }, icon('receipt')),
-      h('div', { class: 'grow' }, h('div', { class: 't' }, '要核對：' + parts.join('、')), h('div', { class: 's' }, '到「待辦」核對')),
+      h('div', { class: 'grow' }, h('div', { class: 't' }, `要核對：${catN} 筆分類待確認`), h('div', { class: 's' }, '到「待辦」核對')),
       h('div', { class: 'amt muted' }, icon('right')))));
   }
   if (ov && ov.nearest && ov.totalDue > 0) {

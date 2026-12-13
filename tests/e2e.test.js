@@ -1098,7 +1098,7 @@ test('確認入帳：可以混合付款（街口幣折抵一部分、信用卡�
   });
 });
 
-test('待辦頁「要核對」：上一期還沒對帳的卡（按對帳開那一期）、分類待確認（沒問題就拿掉、改分類開編輯）；徽章和首頁都有提示', { skip }, async () => {
+test('待辦頁「要核對」：只列分類待確認（沒問題就拿掉、改分類開編輯），首頁有提示；還沒對帳的卡、很久沒對帳的帳戶不列在待辦', { skip }, async () => {
   await withApp({}, async (a) => {
     const { page, s } = a;
     const be = s.backend;
@@ -1106,10 +1106,9 @@ test('待辦頁「要核對」：上一期還沒對帳的卡（按對帳開那�
     const day = (n) => be.ctx.FinDates.addDays(today, n);
     const dom = (d) => Number(d.slice(8, 10));
     const before = be.call('bootstrap').data;
-    const base = (before.cardReconDue || []).length;
     const bank = be.call('upsertAccount', { account: { name: '核對測試銀行', type: '銀行', defaultSymbol: 'TWD' } }).data.account.id;
     const card = be.call('upsertAccount', { account: { name: '核對測試卡', type: '信用卡', defaultSymbol: 'TWD' } }).data.account.id;
-    // 結帳日是 5 天前、繳款日 20 天後（不會進「現在要處理」），上一期有一筆消費、還沒填銀行金額
+    // 結帳日是 5 天前、繳款日 20 天後（不會進「現在要處理」），上一期有一筆消費、還沒填銀行金額 → 以前會列在待辦，現在不列
     assert.ok(be.call('upsertCardSettings', { card: { accountId: card, statementDay: dom(day(-5)), dueDay: dom(day(20)), limit: 50000, payAccountId: bank } }).ok);
     const food = before.categories.find((c) => c.name === '午餐' && c.type === '支出').id;
     assert.ok(be.call('addTransaction', { tx: { type: '調整', date: day(-40), dstAccount: bank, dstSymbol: 'TWD', dstQty: 100000 } }).ok);
@@ -1119,20 +1118,17 @@ test('待辦頁「要核對」：上一期還沒對帳的卡（按對帳開那�
     await a.login(); await page.waitForSelector('[data-testid=networth]');
     // 首頁提示
     await page.waitForSelector('[data-testid=check-notice]');
-    assert.match(await page.locator('[data-testid=check-notice]').innerText(), /要核對：[\s\S]*2 筆分類待確認/);
+    assert.match(await page.locator('[data-testid=check-notice]').innerText(), /要核對：2 筆分類待確認/);
+    assert.doesNotMatch(await page.locator('[data-testid=check-notice]').innerText(), /還沒對帳/);
     assert.equal(await page.locator('[data-testid=check-notice]').getAttribute('href'), '#/todo');
     await a.tab('todo');
     await page.waitForSelector('[data-testid=todo-check]');
-    assert.match(await page.locator('[data-testid=todo-check]').innerText(), new RegExp(`要核對（${base + 3}）`));
-    const reconRow = page.locator('[data-testid=todo-recon][data-card="核對測試卡"]');
-    assert.match(await reconRow.innerText(), /核對測試卡 這期還沒對帳[\s\S]*還沒填銀行帳單金額/);
+    assert.match(await page.locator('[data-testid=todo-check]').innerText(), /要核對（2）/);
+    assert.equal(await page.locator('[data-testid=todo-recon]').count(), 0, '還沒對帳的卡不列在待辦');
+    assert.equal(await page.locator('[data-testid=todo-stale]').count(), 0, '很久沒對帳的帳戶不列在待辦');
+    assert.doesNotMatch(await page.locator('main').innerText(), /這期還沒對帳|很久沒對帳/);
     assert.equal(await page.locator('[data-testid=todo-catcheck]').count(), 2);
     assert.equal(await page.locator('[data-testid=todo-catcheck]').first().getAttribute('data-tx'), c2.id, '新到舊');
-    // 對帳：打開那一期的對帳畫面
-    await reconRow.locator('[data-testid=todo-recon-open]').click();
-    await page.waitForSelector('.sheet');
-    await page.waitForFunction(() => /信用卡對帳/.test(document.querySelector('.sheet').innerText) && /456/.test(document.querySelector('.sheet').innerText));
-    await page.click('.sheet [aria-label="關閉"]'); await page.waitForSelector('.sheet', { state: 'detached' });
     // 沒問題：這筆消失，後端備註拿掉「分類待確認」，分類不變
     await page.locator(`[data-testid=todo-catcheck][data-tx="${c1.id}"] [data-testid=todo-catcheck-ok]`).click();
     await page.waitForFunction((id) => !document.querySelector(`[data-testid=todo-catcheck][data-tx="${id}"]`), c1.id);

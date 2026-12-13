@@ -29,7 +29,8 @@ test('產生金鑰：只存雜湊；用金鑰不用登入就能讀待辦摘要�
   assert.ok(!stored.includes(key), 'Script Properties 裡不能有金鑰本身');
   const r = todo(b, key);
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.deepEqual(Object.keys(r.data).sort(), ['count', 'lines', 'today']);
+  assert.deepEqual(Object.keys(r.data).sort(), ['categoryChecks', 'count', 'lines', 'today']);
+  assert.equal(r.data.categoryChecks, 0);
   const s = b.ctx.FinApi.pushSummary(b.ctx.FinApi.loadContext(b.mock.state.clock.now));
   assert.equal(r.data.count, s.count);
   assert.deepEqual(r.data.lines, JSON.parse(JSON.stringify(s.lines)));
@@ -62,5 +63,6 @@ test('有分類待確認的交易時：摘要裡看得到件數（工作台會�
   assert.ok(tx.ok, JSON.stringify(tx));
   const after = todo(b, key).data;
   assert.equal(after.count, before + 1);
+  assert.equal(after.categoryChecks, 1, '工作台用這個數字決定要不要顯示財務待辦卡');
   assert.ok(after.lines.some((l) => /分類待確認 1 筆/.test(l)), JSON.stringify(after.lines));
 });
