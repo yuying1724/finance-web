@@ -32,7 +32,7 @@ async function open(opts = {}) {
   const ctx = await browser.newContext({ viewport: opts.viewport || { width: 390, height: 844 }, locale: 'zh-TW', hasTouch: true, isMobile: !opts.desktop, serviceWorkers: 'block' });
   if (opts.initScript) await ctx.addInitScript(opts.initScript); // 每個頁面載入前先跑（例如模擬推播 API）
   const page = await ctx.newPage();
-  page.setDefaultTimeout(30000); // 電腦忙的時候登入後等首頁偶爾會超過 15 秒，放寬等待時間（檢查內容不變）
+  page.setDefaultTimeout(15000);
   const errors = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
@@ -41,6 +41,8 @@ async function open(opts = {}) {
     s, ctx, page, errors,
     async login(pin = s.pin, token = s.token) {
       await page.waitForSelector('input[aria-label="PIN"]');
+      // 登入畫面出現 50 毫秒後會自動把游標放到輸入欄；等它放好再填，不然剛好在填 PIN 時游標被移走，字會打進授權碼欄位
+      await page.waitForFunction(() => document.activeElement && document.activeElement.tagName === 'INPUT', null, { timeout: 2000 }).catch(() => {});
       if (await page.locator('input[placeholder^="XXXXX"]').isVisible()) await page.fill('input[placeholder^="XXXXX"]', token);
       await page.fill('input[aria-label="PIN"]', pin);
       await page.click('button[type=submit]');
