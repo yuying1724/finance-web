@@ -183,3 +183,51 @@ test('定期轉帳：轉出的帳戶扣、轉入的帳戶也算進帳（前一�
   assert.deepEqual(g2.items.map((r) => [r.date, r.kind, r.direction, r.amount, r.balanceAfter]), [['2026-12-11', '待確認', 'in', 15, 15]]);
   assert.equal(g1.shortfall, 5);
 });
+
+test('一進一出的定期（利息當天進、當天轉走）：進帳金額未定時，當天的轉出不算進不夠扣；其他扣款與信用卡帳單照常判斷', () => {
+  const b = fresh('2027-01-08');
+  const bank = b.acct('乙銀', '銀行'), save = b.acct('乙銀-利息存戶', '銀行'), loanPay = b.acct('還款專戶', '銀行');
+  const card = b.acct('乙銀卡', '信用卡'), cardBank = b.acct('丁銀', '銀行');
+  const adj = (acct, qty) => assert.ok(b.call('addTransaction', { tx: { type: '調整', date: '2027-01-01', dstAccount: acct, dstSymbol: 'TWD', dstQty: qty, categoryId: '' } }).ok);
+  adj(bank, 12793); adj(cardBank, 1000);
+  const rec = (o) => { const r = b.call('upsertRecurring', { recurring: Object.assign({ freq: '每月', holiday: '不調整', srcSymbol: 'TWD', dstSymbol: 'TWD', mode: '提醒確認' }, o) }); assert.ok(r.ok, JSON.stringify(r)); return r.data.recurring.id; };
+  const incomeCat = b.call('bootstrap').data.categories.find((c) => c.type === '收入').id;
+  // 1/11 利息進帳（金額未定）、同一天轉出 16；1/14 轉出 12,793（還款）
+  rec({ name: '定存利息', days: [11], startDate: '2027-01-11', type: '收入', dstAccount: bank, categoryId: incomeCat });
+  const out16 = rec({ name: '[轉帳]利息→利息存戶', days: [11], startDate: '2027-01-11', type: '轉帳', srcAccount: bank, dstAccount: save, srcQty: 16, dstQty: 16 });
+  rec({ name: '[轉帳]信貸還款', days: [14], startDate: '2027-01-14', type: '轉帳', srcAccount: bank, dstAccount: loanPay, srcQty: 12793, dstQty: 12793 });
+  let cf = b.call('getCashflow', { days: 7 }).data;
+  const grp = (id) => cf.accounts.find((a) => a.accountId === id);
+  assert.deepEqual(grp(bank).items.map((r) => [r.date, r.direction, r.amount, r.balanceAfter, !!r.offsetByUnknownIn]), [
+    ['2027-01-11', 'in', null, 12793, false], ['2027-01-11', 'out', 16, 12793, true], ['2027-01-14', 'out', 12793, 0, false],
+  ]);
+  assert.equal(grp(bank).items[1].recurringId, out16);
+  assert.equal(grp(bank).shortfall, 0);
+  assert.equal(grp(bank).shortDate, null);
+  assert.equal(cf.shortCount, 0);
+  assert.equal(b.call('bootstrap').data.cashAlert.short.length, 0, '首頁／待辦不提醒');
+  // 轉入的那個帳戶照樣算進帳
+  assert.deepEqual(grp(save).items.map((r) => [r.direction, r.amount, r.balanceAfter]), [['in', 16, 16]]);
+
+  // 同一天還有另一筆比較大的轉出：一筆未定進帳只抵一筆（金額小的），大的照扣 → 照常提醒
+  const big = rec({ name: '[轉帳]乙銀→還款專戶', days: [11], startDate: '2027-01-11', type: '轉帳', srcAccount: bank, dstAccount: loanPay, srcQty: 500, dstQty: 500 });
+  cf = b.call('getCashflow', { days: 7 }).data;
+  assert.deepEqual(grp(bank).items.filter((r) => r.direction === 'out').map((r) => [r.amount, !!r.offsetByUnknownIn]), [[16, true], [500, false], [12793, false]]);
+  assert.equal(grp(bank).shortDate, '2027-01-14');
+  assert.equal(grp(bank).shortfall, 500);
+  assert.ok(b.call('setRecurringActive', { id: big, active: false }).ok);
+
+  // 當天是「支出」不是轉到自己的帳戶：不抵，照扣
+  rec({ name: '管理費', days: [11], startDate: '2027-01-11', type: '支出', srcAccount: bank, srcQty: 30, categoryId: b.cat('午餐'), mode: '自動入帳' });
+  cf = b.call('getCashflow', { days: 7 }).data;
+  assert.equal(grp(bank).shortfall, 30);
+  assert.ok(!grp(bank).items.find((r) => r.amount === 30).offsetByUnknownIn);
+
+  // 沒有未定進帳的帳戶：信用卡帳單扣款不足照常顯示
+  assert.ok(b.call('upsertCardSettings', { card: { accountId: card, statementDay: 5, dueDay: 12, limit: 100000, payAccountId: cardBank } }).ok);
+  assert.ok(b.call('addTransaction', { tx: { type: '支出', date: '2026-12-20', srcAccount: card, srcSymbol: 'TWD', srcQty: 3000, categoryId: b.cat('午餐') } }).ok);
+  cf = b.call('getCashflow', { days: 7 }).data;
+  assert.equal(grp(cardBank).shortDate, '2027-01-12');
+  assert.equal(grp(cardBank).shortfall, 2000);
+  assert.ok(b.call('bootstrap').data.cashAlert.short.some((a) => a.accountId === cardBank), '信用卡扣款不足照常提醒');
+});

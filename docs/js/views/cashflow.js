@@ -26,6 +26,7 @@ function itemRow(r, opts = {}) {
     h('div', { class: 'ico' }, icon(KIND_ICON[r.kind] || 'refresh')),
     h('div', { class: 'grow' },
       h('div', { class: 't' }, r.name, r.estimated ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, '預估') : null,
+        r.offsetByUnknownIn ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, '與當天進帳相抵') : null,
         r.overdue ? h('span', { class: 'badge bad', style: { marginLeft: '6px' } }, '已逾期') : null),
       h('div', { class: 's' }, subParts.join('　'))),
     h('div', { style: { textAlign: 'right' } },

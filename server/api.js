@@ -764,6 +764,24 @@ var FinApi = (function () {
     });
   }
 
+  /**
+   * 一進一出成對的定期（例如利息：當天進帳、當天再轉到別的帳戶，淨額 0）：進帳那筆金額未定時，餘額累計不會加它，
+   * 只扣轉出那筆就會誤判「不夠扣」。所以同一個帳戶同一天有「金額未定的進帳」（定期或待確認）時，
+   * 把當天轉到自己其他帳戶的轉出（定期轉帳或待確認的轉帳）標成 offsetByUnknownIn，當作被那筆進帳抵銷、不算進餘額累計。
+   * 一筆未定進帳只抵一筆轉出，從金額小的抵起；支出、卡費、貸款、交割款與其他日期的轉出都照算。
+   */
+  function markPassThrough(items) {
+    var unknownIn = {};
+    items.forEach(function (r) {
+      if (r.direction === 'in' && (r.amount === null || r.amount === undefined) && (r.kind === '定期' || r.kind === '待確認')) unknownIn[r.date] = (unknownIn[r.date] || 0) + 1;
+    });
+    Object.keys(unknownIn).forEach(function (d) {
+      items.filter(function (r) { return r.date === d && r.xferOut && r.direction === 'out' && r.amount !== null && r.amount !== undefined; })
+        .sort(function (a, b) { return a.amount - b.amount; }).slice(0, unknownIn[d])
+        .forEach(function (r) { r.offsetByUnknownIn = true; });
+    });
+  }
+
   function cashflow(c, days, cardOv, calc) {
     days = Math.max(7, Math.min(120, Math.floor(Number(days) || 60)));
     cardOv = cardOv || cardOverview(c, c.today);
@@ -796,6 +814,7 @@ var FinApi = (function () {
         var ttpl = tplById[x.recurringId];
         var tdst = ttpl && ttpl.type === '轉帳' && ttpl.dstAccount && ttpl.dstAccount !== ttpl.srcAccount ? c.accounts[ttpl.dstAccount] : null;
         if (tdst && FinSchema.LIABILITY_TYPES.indexOf(tdst.type) < 0) {
+          r.xferOut = true;
           var sameSym = (ttpl.dstSymbol || r.symbol) === r.symbol;
           var inAmt = sameSym ? r.amount : (ttpl.dstQty === '' || ttpl.dstQty === null || ttpl.dstQty === undefined ? null : Number(ttpl.dstQty));
           rows.push({ date: r.date, kind: '定期', name: r.name, amount: inAmt, symbol: ttpl.dstSymbol || r.symbol, direction: 'in', overdue: false, estimated: r.estimated,
@@ -849,7 +868,7 @@ var FinApi = (function () {
       if (d > to) return;
       var tpl = tplById[t.recurringId];
       var name = (tpl ? tpl.name : (t.note || '轉帳')) + '（待確認）';
-      rows.push({ date: d, kind: '待確認', name: name, amount: Number(t.srcQty) > 0 ? Number(t.srcQty) : null, symbol: t.srcSymbol, direction: 'out', overdue: false, estimated: true, txId: t.id, fundingAccountId: sa.id });
+      rows.push({ date: d, kind: '待確認', name: name, amount: Number(t.srcQty) > 0 ? Number(t.srcQty) : null, symbol: t.srcSymbol, direction: 'out', overdue: false, estimated: true, txId: t.id, fundingAccountId: sa.id, xferOut: true });
       rows.push({ date: d, kind: '待確認', name: name, amount: Number(t.dstQty) > 0 ? Number(t.dstQty) : null, symbol: t.dstSymbol, direction: 'in', overdue: false, estimated: true, txId: t.id, fundingAccountId: da.id, transferIn: true });
     });
     rows.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.direction === b.direction ? 0 : a.direction === 'in' ? -1 : 1); });
@@ -868,8 +887,9 @@ var FinApi = (function () {
     });
     var accounts = order.map(function (key) {
       var g = groups[key], run = g.balance, min = run, minDate = null, firstShort = null, outSum = 0, inSum = 0;
+      markPassThrough(g.items);
       g.items.forEach(function (r) {
-        if (r.amount === null || r.amount === undefined) { r.balanceAfter = FinMoney.round(run, 2); return; }
+        if (r.amount === null || r.amount === undefined || r.offsetByUnknownIn) { r.balanceAfter = FinMoney.round(run, 2); return; }
         run += r.direction === 'in' ? r.amount : -r.amount;
         if (r.direction === 'in') inSum += r.amount; else outSum += r.amount;
         r.balanceAfter = FinMoney.round(run, 2);
