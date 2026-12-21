@@ -22,6 +22,8 @@ function fresh() {
   const loan = (o) => { const r = b.call('upsertLoanSettings', { loan: o }); assert.ok(r.ok, JSON.stringify(r)); return r.data.loan; };
   const recurring = (o) => b.call('upsertRecurring', { recurring: o });
   const setActive = (id, active) => b.call('setRecurringActive', { id, active });
+  /** 把時間調到某一天（建立範本之前用：範本存檔當下就會產生已到期的那幾期，要測排程就得在到期日之前建立） */
+  const at = (day, hour = '09:00:00') => { b.mock.state.clock.now = new Date(day + 'T' + hour + '+08:00').getTime(); b.login(); };
   const runAt = (day, hour = '09:00:00') => {
     b.mock.state.clock.now = new Date(day + 'T' + hour + '+08:00').getTime();
     b.login();
@@ -30,7 +32,7 @@ function fresh() {
     return r.data;
   };
   const cat = (name, type = '支出') => { const c = boot().categories.find((x) => x.name === name && x.type === type); return c ? c.id : boot().categories.find((x) => x.type === type).id; };
-  return Object.assign(b, { acct, boot, add, inst, broker, loan, recurring, setActive, runAt, cat });
+  return Object.assign(b, { acct, boot, add, inst, broker, loan, recurring, setActive, runAt, cat, at });
 }
 
 test('範本驗證：類型與執行方式必須相容；帳戶／標的必須存在；買入的目的標的不能是現金', () => {
@@ -152,6 +154,7 @@ test('手動下單：當天提醒不影響餘額；延後不會多產生一筆�
   b.broker({ accountId: brokerAcct, market: '台股', buySettleDays: 2, sellSettleDays: 2, calendar: '台灣', settleAccountId: bank });
   b.inst({ symbol: '00631L', name: '元大台灣50正2', type: 'ETF', quote: 'TWD', decimals: 0 });
   b.add({ type: '調整', date: '2026-01-01', dstAccount: bank, dstSymbol: 'TWD', dstQty: 500000 });
+  b.at('2026-03-01');
   b.recurring({ name: '正二不定額', freq: '每月', days: [4], type: '買入', mode: '手動下單', srcAccount: bank, srcSymbol: 'TWD', dstAccount: brokerAcct, dstSymbol: '00631L', srcQty: 20000, startDate: '2026-03-01' });
   const wed = '2026-03-04';
   const r = b.runAt(wed);
@@ -193,6 +196,7 @@ test('貸款還款範本：自動入帳直接產生同群組的轉帳(本金)+�
   b.add({ type: '調整', date: '2026-01-01', dstAccount: bank, dstSymbol: 'TWD', dstQty: 500000 });
   b.add({ type: '轉帳', date: '2026-01-15', srcAccount: loanAcct, srcSymbol: 'TWD', srcQty: 120000, dstAccount: bank, dstSymbol: 'TWD', dstQty: 120000 });
   b.loan({ accountId: loanAcct, principal: 120000, rate: 12, terms: 12, startDate: '2026-01-15', payDay: 15, method: '本息平均攤還', payAccountId: bank });
+  b.at('2026-02-01');
   b.recurring({ name: '房貸月付', freq: '每月', days: [15], type: '貸款還款', mode: '提醒確認', srcAccount: bank, dstAccount: loanAcct, startDate: '2026-02-01' });
   const r = b.runAt('2026-02-15');
   assert.equal(r.created, 2, '本金+利息兩筆');
@@ -328,4 +332,53 @@ test('未來 30 天預覽（bootstrap.upcoming）：定期到期、信用卡繳�
   assert.ok(b.call('runRecurringScheduler', {}).ok);
   const up2 = b.call('bootstrap').data.upcoming;
   assert.ok(!up2.items.some((x) => x.name === '房租' && x.date === '2026-03-15'));
+});
+
+test('新增／修改範本當下就產生已到期的那幾期（不用等隔天早上的排程）；排程不會重複產生；處理過的不會再出現', () => {
+  const b = fresh();
+  const bank = b.acct('銀行', '銀行');
+  b.add({ type: '調整', date: '2026-01-01', dstAccount: bank, dstSymbol: 'TWD', dstQty: 100000 });
+  const pend = () => b.boot().pendingConfirmations;
+  b.at('2026-12-21', '10:30:00'); // 早上 7 點的排程已經跑過，10:30 才新增今天到期的規則
+  const mk = (o) => b.recurring(Object.assign({ freq: '每N個月', days: [6], holiday: '不調整', startDate: '2026-12-21', type: '收入', mode: '提醒確認', dstAccount: bank, dstSymbol: 'TWD', categoryId: b.cat('利息收入', '收入') }, o));
+
+  // 今天到期：新增當下就進待辦
+  const r = mk({ name: '利息-半年' });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(r.data.generated.length, 1);
+  assert.deepEqual([r.data.generated[0].status, r.data.generated[0].date, r.data.generated[0].plannedDate], ['待確認', '2026-12-21', '2026-12-21']);
+  assert.equal(r.data.recurring.lastRun, '2026-12-21', '回傳的是產生之後最新的範本');
+  assert.equal(pend().length, 1);
+  // 回傳的更新時間可以直接拿來再編輯（不會被當成衝突）；再存一次不會多產生
+  const again = b.call('upsertRecurring', { recurring: Object.assign({}, r.data.recurring, { days: [6], note: '改備註' }), expectedUpdatedAt: r.data.recurring.updatedAt });
+  assert.ok(again.ok, JSON.stringify(again));
+  assert.equal(again.data.generated.length, 0);
+  assert.equal(pend().length, 1);
+  // 隔天早上的排程也不會再產生一次
+  assert.equal(b.runAt('2026-12-22', '07:00:00').created, 0);
+  // 略過之後再編輯：那一期不會跑回來
+  assert.ok(b.call('skipPending', { id: pend()[0].id }).ok);
+  const cur = b.boot().recurring.find((t) => t.id === r.data.recurring.id);
+  const e2 = b.call('upsertRecurring', { recurring: Object.assign({}, cur, { days: [6], note: '再改' }), expectedUpdatedAt: cur.updatedAt });
+  assert.equal(e2.data.generated.length, 0);
+  assert.equal(pend().length, 0);
+
+  // 還沒到期的規則：不產生
+  assert.equal(mk({ name: '下個月才開始', startDate: '2027-01-21' }).data.generated.length, 0);
+  // 自動入帳：跟排程一樣直接入帳
+  const auto = mk({ name: '固定收入', mode: '自動入帳', dstQty: 500 });
+  assert.deepEqual(auto.data.generated.map((t) => [t.status, t.dstQty]), [['有效', 500]]);
+  // 起始日填得比今天早：跟排程一樣把之前的期數都補出來（6/21、12/21），回傳有幾筆讓畫面提示
+  const old = mk({ name: '起始日填半年前', startDate: '2026-06-21' });
+  assert.deepEqual(old.data.generated.map((t) => t.plannedDate), ['2026-06-21', '2026-12-21']);
+  // 修改還沒產生今天這期的舊規則（例如部署前就新增的）：存檔時補上
+  const late = mk({ name: '先停用再處理', startDate: '2027-06-21' });
+  const moved = b.call('upsertRecurring', { recurring: Object.assign({}, late.data.recurring, { days: [6], startDate: '2026-12-21' }), expectedUpdatedAt: late.data.recurring.updatedAt });
+  assert.equal(moved.data.generated.length, 1, '編輯後變成今天到期：存檔當下產生');
+  // 停用中的規則：編輯不會產生
+  const off = mk({ name: '停用中', startDate: '2027-06-21' });
+  const offRow = b.setActive(off.data.recurring.id, false).data.recurring;
+  const offEdit = b.call('upsertRecurring', { recurring: Object.assign({}, offRow, { days: [6], startDate: '2026-12-21' }), expectedUpdatedAt: offRow.updatedAt });
+  assert.ok(offEdit.ok, JSON.stringify(offEdit));
+  assert.equal(offEdit.data.generated.length, 0);
 });

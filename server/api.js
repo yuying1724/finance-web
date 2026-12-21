@@ -2861,7 +2861,15 @@ var FinApi = (function () {
           FinRepo.append('recurring', [out]);
           FinRepo.audit('新增', 'recurring', out.id, out.name, env.device);
         }
-        return { recurring: out };
+        // 存檔當下就把這個範本「已經到期」的那幾期產生出來（例如到期當天才新增的規則），不用等隔天早上 7 點的排程。
+        // 跟排程用同一段程式（FinRecurringJob.generateDue），排程明天會產生什麼，這裡就產生什麼；停用中的範本不產生。
+        var generated = [];
+        if (out.active) {
+          generated = FinRecurringJob.generateDue(loadContext(env.now), env, { onlyId: out.id }).created.map(pub);
+          var fresh = FinRepo.findById('recurring', out.id); // 「上次執行日」「更新時間」可能被改了，回傳最新的（不然下次編輯會被當成衝突）
+          if (fresh && !fresh._bad) out = pub(fresh);
+        }
+        return { recurring: out, generated: generated };
       });
     },
   };

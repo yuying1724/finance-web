@@ -1018,11 +1018,13 @@ test('定期「每N天」：表單選每 N 天＋從實際付款日起算，列�
     await page.click('.sheet [data-testid=recurring-save]');
     await page.waitForSelector('.sheet', { state: 'detached' });
     await page.waitForSelector('[data-testid=recurring-item]:has-text("捷運月票")');
+    await page.waitForFunction(() => /已到期的部分產生了 1 筆待確認/.test(document.body.innerText)); // 今天到期：存檔的提示會說已經進待辦
     assert.match(await page.locator('[data-testid=recurring-item]:has-text("捷運月票")').innerText(), /每 30 天（從實際付款日起算） · 提醒確認/);
     const tpl = be.call('bootstrap').data.recurring.find((t) => t.name === '捷運月票');
     assert.deepEqual([tpl.freq, String(tpl.days), tpl.anchor, tpl.mode, tpl.startDate], ['每N天', '30', '實際日期', '提醒確認', today]);
+    // 今天就到期：存檔當下就產生待確認了，排程不會再產生一次
     const sum = be.ctx.FinRecurringJob.runDaily(be.state.clock.now);
-    assert.equal(sum.created, 1, JSON.stringify(sum));
+    assert.equal(sum.created, 0, JSON.stringify(sum));
     await page.reload(); await page.waitForSelector('.tabbar a[data-tab=home]');
     await a.tab('home'); await a.tab('todo');
     await page.waitForSelector('[data-testid=todo-now] [data-testid=pending-item]:has-text("捷運月票")');
@@ -1057,7 +1059,7 @@ test('確認入帳：可以混合付款（街口幣折抵一部分、信用卡�
     const r = be.call('upsertRecurring', { recurring: { name: '租屋處-電費', freq: '每N個月', days: [2], holiday: '不調整', startDate: today, type: '支出', srcAccount: card, srcSymbol: 'TWD', srcQty: 4232, categoryId: cat, mode: '提醒確認', anchor: '實際日期' } });
     assert.ok(r.ok, JSON.stringify(r));
     const rid = r.data.recurring.id;
-    assert.equal(be.ctx.FinRecurringJob.runDaily(be.state.clock.now).created, 1);
+    assert.equal(r.data.generated.length, 1, '今天到期：存檔當下就產生待確認');
     await a.login(); await page.waitForSelector('[data-testid=networth]');
     await a.tab('todo');
     await page.click('[data-testid=pending-item]:has-text("租屋處-電費") [data-testid=confirm-pending]');
@@ -2484,8 +2486,7 @@ test('持股信託：投資頁「持股信託」顯示股數／累計提存／�
     const tpl = be.call('upsertRecurring', { recurring: { name: '持股信託-買入假金控', freq: '每月', days: String(Number(today.slice(8))), holiday: '不調整', startDate: today, type: '買入',
       srcAccount: trust, srcSymbol: 'TWD', dstAccount: trust, dstSymbol: '8888', mode: '提醒確認', remindDays: 0 } });
     assert.ok(tpl.ok, JSON.stringify(tpl));
-    const sum = be.ctx.FinRecurringJob.runDaily(be.state.clock.now);
-    assert.ok(sum.created >= 1, JSON.stringify(sum));
+    assert.ok(tpl.data.generated.length >= 1, '今天到期：存檔當下就產生待確認');
     await a.login(); await page.waitForSelector('[data-testid=networth]');
 
     // 每月確認：可用現金 4,300（剩餘 300＋4,000）
@@ -2566,8 +2567,9 @@ test('定期「確認後轉到」：在範本選帳戶；待辦確認利息時�
     await page.click('.sheet button:has-text("取消")');
     await page.waitForSelector('.sheet', { state: 'detached' });
 
-    // 排程產生待確認 → 到待辦確認
-    assert.equal(be.ctx.FinRecurringJob.runDaily(be.state.clock.now).created, 1);
+    // 這條規則今天到期，建立當下就產生待確認了（排程不會再產生一次）→ 到待辦確認
+    assert.equal(r.data.generated.length, 1);
+    assert.equal(be.ctx.FinRecurringJob.runDaily(be.state.clock.now).created, 0);
     await page.reload(); await page.waitForSelector('.tabbar a[data-tab=home]');
     await a.tab('home'); await a.tab('todo');
     await page.waitForSelector('[data-testid=todo-now] [data-testid=pending-item]:has-text("甲銀-利息")');
@@ -2618,7 +2620,7 @@ test('定期「確認後轉到」：在範本選帳戶；待辦確認利息時�
     // 定期沒設的收入：預設不勾；有設的這次取消勾選就只記收入
     const r2 = be.call('upsertRecurring', { recurring: { name: '乙銀-利息', freq: '每月', days: [Number(today.slice(8, 10))], holiday: '不調整', startDate: today, type: '收入', dstAccount: main, dstSymbol: 'TWD', categoryId: cat, mode: '提醒確認' } });
     assert.ok(r2.ok, JSON.stringify(r2));
-    assert.equal(be.ctx.FinRecurringJob.runDaily(be.state.clock.now).created, 1);
+    assert.equal(r2.data.generated.length, 1, '今天到期：存檔當下就產生待確認');
     await page.reload(); await page.waitForSelector('.tabbar a[data-tab=home]');
     await a.tab('home'); await a.tab('todo');
     await page.click('[data-testid=pending-item]:has-text("乙銀-利息") [data-testid=confirm-pending]');

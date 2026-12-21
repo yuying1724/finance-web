@@ -174,8 +174,8 @@ test('定期轉帳：轉出的帳戶扣、轉入的帳戶也算進帳（前一�
   assert.ok(b2.call('addTransaction', { tx: { type: '調整', date: '2026-12-01', dstAccount: a1, dstSymbol: 'TWD', dstQty: 10, categoryId: '' } }).ok);
   const r2 = b2.call('upsertRecurring', { recurring: { name: '[轉帳]己銀利息→甲銀利息存戶', freq: '每月', days: [10], holiday: '不調整', startDate: '2026-12-10', type: '轉帳', srcAccount: a1, srcSymbol: 'TWD', srcQty: 15, dstAccount: a2, dstSymbol: 'TWD', dstQty: 15, mode: '提醒確認' } });
   assert.ok(r2.ok, JSON.stringify(r2));
-  b2.mock.state.clock.now = new Date('2026-12-10T07:00:00+08:00').getTime();
-  assert.equal(b2.ctx.FinRecurringJob.runDaily(b2.mock.state.clock.now).created, 1);
+  assert.equal(r2.data.generated.length, 1, '昨天就到期的那一期，存檔當下就產生待確認（不用等排程）');
+  assert.equal(b2.ctx.FinRecurringJob.runDaily(b2.mock.state.clock.now).created, 0, '排程不會再產生一次');
   b2.mock.state.clock.now = new Date('2026-12-11T09:00:00+08:00').getTime(); b2.login();
   const cf2 = b2.call('getCashflow', { days: 7 }).data;
   const g1 = cf2.accounts.find((a) => a.accountId === a1), g2 = cf2.accounts.find((a) => a.accountId === a2);

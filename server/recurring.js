@@ -160,10 +160,15 @@ var FinRecurringJob = (function () {
     return { rows: rows };
   }
 
-  /** 產生所有到期（含漏跑補跑）的定期交易；回傳 {created:[...], skipped:[...]} */
-  function generateDue(c, env) {
+  /**
+   * 產生所有到期（含漏跑補跑）的定期交易；回傳 {created:[...], skipped:[...]}
+   * opts.onlyId：只處理這一個範本——新增／修改範本當下就把已經到期的那幾期產生出來，不用等隔天早上的排程
+   * （跟排程走同一段程式：一樣用「上次執行日」和（定期ID、預定日）去重，所以不會跟排程重複，也不會把確認過、略過、作廢的那幾期再產生一次）。
+   */
+  function generateDue(c, env, opts) {
     var created = [], skipped = [];
-    var templates = FinRepo.goodRows('recurring').filter(function (t) { return t.active; });
+    var onlyId = opts && opts.onlyId ? String(opts.onlyId) : '';
+    var templates = FinRepo.goodRows('recurring').filter(function (t) { return t.active && (!onlyId || t.id === onlyId); });
     templates.forEach(function (tpl) {
       var markets = tpl.type === '貸款還款' ? ['台灣'] : marketsFor(c, tpl.dstAccount || tpl.srcAccount);
       var days = String(tpl.days || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean).map(Number);

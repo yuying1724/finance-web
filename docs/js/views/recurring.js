@@ -814,7 +814,10 @@ export function openRecurringForm({ recurring = null, onDone } = {}) {
         revealId = r.recurring.id; collapsed.delete(GROUPS.find((g) => g.types.includes(r.recurring.type))?.key || ''); saveUI();
         mergeRow('recurring', 'id', r.recurring); refreshInBackground();
         if (onDone) await onDone();
-        toast(editing ? '已儲存修改' : '已新增定期範本');
+        // 已經到期的那幾期存檔當下就產生了（不用等隔天早上的排程）：說一聲有幾筆、在哪裡
+        const gen = r.generated || [], nPend = gen.filter((t) => t.status === '待確認').length, nDone = gen.length - nPend;
+        const genText = [nPend ? `${nPend} 筆待確認（到「待辦」處理）` : '', nDone ? `${nDone} 筆已直接入帳` : ''].filter(Boolean).join('、');
+        toast((editing ? '已儲存修改' : '已新增定期範本') + (genText ? `；已到期的部分產生了 ${genText}` : ''), gen.length > 1 ? { ms: 8000 } : {});
       } catch (err) {
         if (err.code === 'VALIDATION' && err.details && err.details.errors) err.details.errors.forEach((x) => showErr(x.field, x.message));
         else { banner.style.display = ''; mount(banner, errorText(err)); }
