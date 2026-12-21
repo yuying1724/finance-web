@@ -223,3 +223,58 @@ test('舊試算表的「定期」分頁沒有「確認後轉到」欄：自動�
   assert.ok(set.ok, JSON.stringify(set));
   assert.equal(b.boot().recurring.find((t) => t.id === old.id).confirmTransferTo, save);
 });
+
+test('確認當下可以改：這次不轉（transfer:false）、這次轉到別的帳戶；都不會改到定期的設定', () => {
+  const b = fresh();
+  const main = b.acct('甲銀-活存'), save = b.acct('甲銀-利息存戶'), other = b.acct('乙銀-活存');
+  const rid = b.interest(main, { confirmTransferTo: save }).data.recurring.id;
+  b.runAt('2026-12-21');
+  // 這次不轉
+  let c = b.call('confirmPending', { id: b.pending()[0].id, trade: { dstQty: 100, transfer: false, transferTo: save } });
+  assert.ok(c.ok, JSON.stringify(c));
+  assert.equal(c.data.transactions.length, 1, '取消勾選：只記利息');
+  assert.equal(b.bal(main), 100); assert.equal(b.bal(save), 0);
+  // 下一期：這次轉到別的帳戶、日期也改
+  b.runAt('2027-01-21');
+  c = b.call('confirmPending', { id: b.pending()[0].id, trade: { dstQty: 40, transfer: true, transferTo: other, transferDate: '2027-01-20' } });
+  assert.ok(c.ok, JSON.stringify(c));
+  const xfer = c.data.transactions[1];
+  assert.deepEqual([xfer.type, xfer.srcAccount, xfer.dstAccount, xfer.srcQty, xfer.date, xfer.relatedTxId], ['轉帳', main, other, 40, '2027-01-20', c.data.transactions[0].id]);
+  assert.equal(b.bal(other), 40); assert.equal(b.bal(save), 0);
+  assert.equal(b.boot().recurring.find((t) => t.id === rid).confirmTransferTo, save, '定期的設定不變');
+  // 再下一期：勾著但沒另外選帳戶 → 用定期設定的
+  b.runAt('2027-02-21');
+  c = b.call('confirmPending', { id: b.pending()[0].id, trade: { dstQty: 7, transfer: true } });
+  assert.equal(c.data.transactions[1].dstAccount, save);
+  // 這次選的帳戶剛好就是入帳帳戶：不轉
+  b.runAt('2027-03-21');
+  c = b.call('confirmPending', { id: b.pending()[0].id, trade: { dstQty: 9, transfer: true, transferTo: main } });
+  assert.equal(c.data.transactions.length, 1);
+});
+
+test('定期沒設「確認後轉到」：確認當下也可以臨時勾「這次要轉帳」；沒選帳戶、幣別不同、沒填金額都擋下來，不會只確認一半', () => {
+  const b = fresh();
+  const main = b.acct('甲銀-活存'), save = b.acct('甲銀-利息存戶'), usd = b.acct('甲銀-美元', '銀行', 'USD');
+  b.interest(main);
+  b.runAt('2026-12-21');
+  const p = b.pending()[0];
+  const bad = (trade, field, msg) => {
+    const r = b.call('confirmPending', { id: p.id, trade });
+    assert.equal(r.ok, false, msg); assert.equal(r.error.code, 'VALIDATION', msg); assert.equal(r.error.details.errors[0].field, field, msg);
+    assert.equal(b.pending().length, 1, msg + '：還是待確認'); assert.equal(b.txs().length, 1, msg + '：沒有記轉帳');
+  };
+  bad({ dstQty: 50, transfer: true }, 'transferTo', '勾了但沒選帳戶');
+  bad({ dstQty: 50, transfer: true, transferTo: 'A999' }, 'transferTo', '帳戶不存在');
+  bad({ dstQty: 50, transfer: true, transferTo: usd }, 'transferTo', '幣別不同');
+  bad({ transfer: true, transferTo: save }, 'dstQty', '沒填金額');
+
+  const c = b.call('confirmPending', { id: p.id, trade: { dstQty: 50, transfer: true, transferTo: save } });
+  assert.ok(c.ok, JSON.stringify(c));
+  const [inc, xfer] = c.data.transactions;
+  assert.deepEqual([xfer.type, xfer.srcAccount, xfer.dstAccount, xfer.srcQty, xfer.relatedTxId], ['轉帳', main, save, 50, inc.id]);
+  assert.equal(b.bal(save), 50);
+  // 臨時轉的也一樣：作廢利息時一起作廢
+  b.advance(60000);
+  assert.equal(b.call('voidTransaction', { id: inc.id, expectedUpdatedAt: inc.updatedAt }).data.txs.length, 2);
+  assert.equal(b.bal(save), 0);
+});

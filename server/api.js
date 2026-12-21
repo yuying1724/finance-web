@@ -2943,24 +2943,35 @@ var FinApi = (function () {
   }
 
   /**
-   * 「確認後轉到」：定期範本（收入＋提醒確認，例如利息）設了這個帳戶時，確認金額的同時連帶記一筆同金額的轉帳，
-   * 從實際入帳的帳戶轉到那個帳戶。回傳還沒寫入的轉帳（寫入前先檢查完），不用轉就回 null：
-   * 範本沒設、入帳帳戶就是那個帳戶（例如利息存戶自己的利息）、沒有金額。
-   * fin＝確認後這筆收入的 {date, dstAccount, dstSymbol, dstQty}；trade.transferDate＝轉帳日期（沒帶就跟入帳同一天）。
+   * 「確認後轉到」：確認一筆收入（例如利息）的同時，連帶記一筆同金額的轉帳，從實際入帳的帳戶轉到另一個帳戶。
+   * 定期範本的「確認後轉到」是預設值，確認那一刻可以改：
+   *  - trade.transfer＝false：這次不轉；true：這次要轉（範本沒設也可以，帳戶用 trade.transferTo）；沒帶：照範本（有設就轉）
+   *  - trade.transferTo：這次轉到哪個帳戶（沒帶就用範本設定的）；trade.transferDate：轉帳日期（沒帶就跟入帳同一天）
+   * 回傳還沒寫入的轉帳（寫入前先檢查完），不用轉就回 null：這次不轉、沒有設定帳戶、入帳帳戶就是那個帳戶（例如利息存戶自己的利息）、沒有金額。
+   * fin＝確認後這筆收入的 {date, dstAccount, dstSymbol, dstQty}。
    * 轉帳的「關聯交易ID」記這筆收入的交易ID：作廢／還原那筆收入時一起處理（見 setStatus），不會留下孤兒轉帳。
    */
   function confirmTransferFor(c, row, tpl, fin, trade) {
-    var to = tpl && !tpl._bad && row.type === '收入' ? str(tpl.confirmTransferTo) : '';
-    if (!to || to === fin.dstAccount || !(Number(fin.dstQty) > 0)) return null;
+    if (row.type !== '收入') return null;
+    trade = trade || {};
+    if (tpl && tpl._bad) tpl = null;
     var tfail = function (field, msg) { return FinFail('VALIDATION', msg, { errors: [{ field: field, message: msg }], warnings: [] }); };
-    var date = fin.date;
-    var td = trade ? str(trade.transferDate) : '';
-    if (td) { if (!FinDates.isValid(td)) throw tfail('transferDate', '轉帳日期格式不正確'); date = td; }
+    var asked = trade.transfer === true || trade.transfer === 'true';
+    if (trade.transfer === false || trade.transfer === 'false') return null;
+    var picked = str(trade.transferTo);
+    var to = picked || (tpl ? str(tpl.confirmTransferTo) : '');
+    if (!to) { if (asked) throw tfail('transferTo', '請選擇這次要轉到哪個帳戶'); return null; }
+    if (to === fin.dstAccount) return null;
     var ta = c.accounts[to];
-    if (!ta) throw tfail('transferDate', '找不到這條定期設定的「確認後轉到」帳戶，請到「定期」修改這條規則');
+    if (!ta) throw tfail('transferTo', picked ? '找不到要轉到的帳戶' : '找不到這條定期設定的「確認後轉到」帳戶，請改選別的帳戶，或到「定期」修改這條規則');
+    if (!(Number(fin.dstQty) > 0)) { if (asked) throw tfail('dstQty', '要轉帳的話請先填金額'); return null; }
+    if (ta.defaultSymbol && ta.defaultSymbol !== fin.dstSymbol) throw tfail('transferTo', '「' + ta.name + '」的幣別是 ' + ta.defaultSymbol + '，跟這筆收入的 ' + fin.dstSymbol + ' 不同');
+    var date = fin.date;
+    var td = str(trade.transferDate);
+    if (td) { if (!FinDates.isValid(td)) throw tfail('transferDate', '轉帳日期格式不正確'); date = td; }
     var res = FinValidate.validateTransaction({ type: '轉帳', date: date, srcAccount: fin.dstAccount, srcSymbol: fin.dstSymbol, srcQty: fin.dstQty,
-      dstAccount: to, dstSymbol: fin.dstSymbol, dstQty: fin.dstQty, note: '定期：' + tpl.name + '（確認後轉到 ' + ta.name + '）' }, validationCtx(c, null));
-    if (!res.ok) throw tfail('transferDate', '連帶的轉帳（轉到「' + ta.name + '」）記不了：' + ((res.errors[0] || {}).message || '資料不正確'));
+      dstAccount: to, dstSymbol: fin.dstSymbol, dstQty: fin.dstQty, note: (tpl ? '定期：' + tpl.name : '收入') + '（確認後轉到 ' + ta.name + '）' }, validationCtx(c, null));
+    if (!res.ok) throw tfail('transferTo', '連帶的轉帳（轉到「' + ta.name + '」）記不了：' + ((res.errors[0] || {}).message || '資料不正確'));
     res.tx.relatedTxId = row.id;
     return res.tx;
   }

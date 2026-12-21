@@ -2572,15 +2572,23 @@ test('定期「確認後轉到」：在範本選帳戶；待辦確認利息時�
     await a.tab('home'); await a.tab('todo');
     await page.waitForSelector('[data-testid=todo-now] [data-testid=pending-item]:has-text("甲銀-利息")');
     await page.click('[data-testid=pending-item]:has-text("甲銀-利息") [data-testid=confirm-pending]');
-    await page.waitForSelector('.sheet [data-testid=confirm-transfer-note]');
+    await page.waitForSelector('.sheet [data-testid=confirm-transfer-toggle]');
+    assert.equal(await page.isChecked('.sheet [data-testid=confirm-transfer-toggle]'), true, '定期有設：預設勾著');
+    assert.equal(await page.inputValue('.sheet [data-testid=confirm-transfer-to]'), save, '預設轉到定期設定的帳戶');
     assert.match(await page.locator('.sheet [data-testid=confirm-transfer-note]').innerText(), /同金額的轉帳：甲銀-活存 → 甲銀-利息存戶/);
     assert.equal(await page.inputValue('.sheet [data-testid=confirm-transfer-date]'), today, '轉帳日期預設同一天');
-    // 入帳帳戶改成目標帳戶：說明不會轉、轉帳日期收起來；改回來又出現
+    // 取消勾選：帳戶和日期收起來；再勾回來
+    await page.uncheck('.sheet [data-testid=confirm-transfer-toggle]');
+    assert.equal(await page.locator('.sheet [data-testid=confirm-transfer-box]').isVisible(), false);
+    await page.check('.sheet [data-testid=confirm-transfer-toggle]');
+    assert.equal(await page.locator('.sheet [data-testid=confirm-transfer-box]').isVisible(), true);
+    // 入帳帳戶改成跟轉入帳戶同一個：轉入帳戶清掉要重選，沒選就按確認會擋下來
     await page.selectOption('.sheet [data-testid=confirm-account]', save);
-    assert.match(await page.locator('.sheet [data-testid=confirm-transfer-note]').innerText(), /不會另外記轉帳/);
-    assert.equal(await page.locator('.sheet [data-testid=confirm-transfer-date]').isVisible(), false);
+    assert.equal(await page.inputValue('.sheet [data-testid=confirm-transfer-to]'), '');
+    await page.click('.sheet [data-testid=confirm-save]');
+    await page.waitForFunction(() => /請選擇要轉到哪個帳戶/.test(document.querySelector('.sheet')?.innerText || ''));
     await page.selectOption('.sheet [data-testid=confirm-account]', main);
-    assert.equal(await page.locator('.sheet [data-testid=confirm-transfer-date]').isVisible(), true);
+    await page.selectOption('.sheet [data-testid=confirm-transfer-to]', save);
     await page.fill('.sheet .field:has-text("金額（TWD）") input', '123');
     await page.click('.sheet [data-testid=confirm-save]');
     await page.waitForSelector('.sheet', { state: 'detached' });
@@ -2606,5 +2614,30 @@ test('定期「確認後轉到」：在範本選帳戶；待辦確認利息時�
     await page.waitForFunction(() => /連帶的轉帳也一起作廢/.test(document.body.innerText));
     assert.deepEqual(all().filter((x) => x.id === inc.id || x.id === xfer.id).map((x) => x.status), ['作廢', '作廢']);
     assert.equal(bal(save), 0, '沒有留下孤兒轉帳');
+
+    // 定期沒設的收入：預設不勾；有設的這次取消勾選就只記收入
+    const r2 = be.call('upsertRecurring', { recurring: { name: '乙銀-利息', freq: '每月', days: [Number(today.slice(8, 10))], holiday: '不調整', startDate: today, type: '收入', dstAccount: main, dstSymbol: 'TWD', categoryId: cat, mode: '提醒確認' } });
+    assert.ok(r2.ok, JSON.stringify(r2));
+    assert.equal(be.ctx.FinRecurringJob.runDaily(be.state.clock.now).created, 1);
+    await page.reload(); await page.waitForSelector('.tabbar a[data-tab=home]');
+    await a.tab('home'); await a.tab('todo');
+    await page.click('[data-testid=pending-item]:has-text("乙銀-利息") [data-testid=confirm-pending]');
+    await page.waitForSelector('.sheet [data-testid=confirm-transfer-toggle]');
+    assert.equal(await page.isChecked('.sheet [data-testid=confirm-transfer-toggle]'), false, '定期沒設：預設不勾');
+    assert.equal(await page.locator('.sheet [data-testid=confirm-transfer-box]').isVisible(), false);
+    await page.check('.sheet [data-testid=confirm-transfer-toggle]'); // 這次臨時要轉
+    await page.selectOption('.sheet [data-testid=confirm-transfer-to]', save);
+    await page.fill('.sheet .field:has-text("金額（TWD）") input', '45');
+    await page.click('.sheet [data-testid=confirm-save]');
+    await page.waitForSelector('.sheet', { state: 'detached' });
+    let inc2 = null, xfer2 = null;
+    for (let i = 0; i < 50 && !xfer2; i++) {
+      await page.waitForTimeout(100);
+      inc2 = all().find((x) => x.recurringId === r2.data.recurring.id && x.status === '有效');
+      xfer2 = inc2 ? all().find((x) => x.type === '轉帳' && x.relatedTxId === inc2.id) : null;
+    }
+    assert.ok(xfer2, '臨時勾的也記了轉帳');
+    assert.deepEqual([xfer2.srcAccount, xfer2.dstAccount, xfer2.srcQty], [main, save, 45]);
+    assert.equal(be.call('bootstrap').data.recurring.find((t) => t.id === r2.data.recurring.id).confirmTransferTo, '', '不會改到定期的設定');
   });
 });

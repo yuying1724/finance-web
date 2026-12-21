@@ -332,17 +332,30 @@ function openSimpleConfirm(group) {
     mount(body, banner, h('div', { class: 'notice', style: { marginBottom: '12px' } }, '這是一組交易（例如貸款還款的本金＋利息），金額已由攤還表算好，確認即可。'),
       h('ul', { class: 'list' }, group.map((t) => h('li', null, h('div', { class: 'item' }, h('div', { class: 'grow' }, legLabel(t)))))));
   } else {
-    // 確認後轉到：這筆收入確認時會連帶記一筆轉帳（入帳帳戶 → 範本設定的帳戶），日期預設跟入帳同一天、可以改
-    const xferTo = first.type === '收入' && first.confirmTransferTo ? accountById(first.confirmTransferTo) : null;
-    const xferDate = xferTo ? h('input', { type: 'date', value: f.date, 'data-testid': 'confirm-transfer-date', onchange: (e) => { f.transferDate = e.target.value; f.transferTouched = true; } }) : null;
-    const xferNote = xferTo ? h('div', { class: 'notice', style: { marginBottom: '12px' }, 'data-testid': 'confirm-transfer-note' }) : null;
-    let xferField = null;
+    // 確認後轉到：確認收入時可以連帶記一筆同金額的轉帳（入帳帳戶 → 另一個帳戶）。定期設定的帳戶是預設值，
+    // 這次不轉就取消勾選、這次要轉到別的帳戶就改選；定期沒設的也可以這次臨時勾起來
+    const xfer = first.type === '收入';
+    let xferBox = null, xferSel = null, xferDate = null, xferHint = null, xferToggle = null;
+    const xferOptions = () => (state.data.accounts || []).filter((a) => a.active !== false && a.id !== f.dstAccount && (!a.defaultSymbol || a.defaultSymbol === first.dstSymbol) && !['貸款', '應收', '應付'].includes(a.type));
     const paintXfer = () => {
-      if (!xferTo) return;
-      const same = f.dstAccount === xferTo.id, from = accountById(f.dstAccount);
-      xferNote.textContent = same ? `入帳帳戶就是「${xferTo.name}」，不會另外記轉帳。` : `確認後會同時記一筆同金額的轉帳：${from ? from.name : '入帳帳戶'} → ${xferTo.name}`;
-      xferField.style.display = same ? 'none' : '';
+      if (!xfer) return;
+      const list = xferOptions();
+      if (f.xferTo && !list.some((a) => a.id === f.xferTo)) f.xferTo = ''; // 入帳帳戶改成跟轉入帳戶同一個（或帳戶停用了）：清掉重選
+      mount(xferSel, [h('option', { value: '' }, '請選擇')].concat(list.map((a) => h('option', { value: a.id, selected: a.id === f.xferTo }, a.name))));
+      xferBox.style.display = f.xferOn ? '' : 'none';
+      const from = accountById(f.dstAccount), to = accountById(f.xferTo), ruleTo = accountById(first.confirmTransferTo);
+      xferHint.textContent = !f.xferOn ? (ruleTo && ruleTo.id === f.dstAccount ? `入帳帳戶就是「${ruleTo.name}」，不用轉。` : '')
+        : to ? `確認後會同時記一筆同金額的轉帳：${from ? from.name : '入帳帳戶'} → ${to.name}` : '選一個要轉到的帳戶';
     };
+    if (xfer) {
+      const ruleTo = accountById(first.confirmTransferTo);
+      f.xferTo = ruleTo && ruleTo.active !== false && ruleTo.id !== first.dstAccount ? ruleTo.id : '';
+      f.xferOn = !!f.xferTo; // 預設照定期設定：有設「確認後轉到」就勾著
+      xferSel = h('select', { 'data-testid': 'confirm-transfer-to', onchange: (e) => { f.xferTo = e.target.value; paintXfer(); } });
+      xferDate = h('input', { type: 'date', value: f.date, 'data-testid': 'confirm-transfer-date', onchange: (e) => { f.transferDate = e.target.value; f.transferTouched = true; } });
+      xferHint = h('div', { class: 'muted small', style: { marginTop: '4px' }, 'data-testid': 'confirm-transfer-note' });
+      xferToggle = h('input', { type: 'checkbox', checked: f.xferOn, 'data-testid': 'confirm-transfer-toggle', onchange: (e) => { f.xferOn = e.target.checked; paintXfer(); } });
+    }
     const dateInput = h('input', { type: 'date', value: f.date, onchange: (e) => { f.date = e.target.value; if (xferDate && !f.transferTouched) xferDate.value = f.date; } });
     const parts = [fld('date', first.anchor === '實際日期' ? '實際付款日' : '日期', dateInput,
       first.anchor === '實際日期' ? `下一次會從這天起算 ${first.intervalLabel || (first.intervalDays ? first.intervalDays + ' 天' : 'N 天')}` : null)];
@@ -397,7 +410,14 @@ function openSimpleConfirm(group) {
       parts.push(h('div', { class: 'field' }, toggle, box)); // 不用 fld（它外層是 label，裡面再放勾選框和按鈕會互相干擾）；錯誤訊息顯示在最上面的紅色提示
       f.repaintPays = paintPays;
     }
-    if (xferTo) { xferField = fld('transferDate', '轉帳日期', xferDate, '預設跟入帳同一天'); parts.push(xferNote, xferField); paintXfer(); }
+    if (xfer) {
+      xferBox = h('div', { style: { marginTop: '8px' }, 'data-testid': 'confirm-transfer-box' },
+        fld('transferTo', '轉到哪個帳戶', xferSel, first.confirmTransferTo ? '預設是定期設定的帳戶，這次要轉到別的可以改（不會改到定期的設定）' : '只有這次；每次都要轉的話，到「定期」設定「確認後轉到」'),
+        fld('transferDate', '轉帳日期', xferDate, '預設跟入帳同一天'));
+      // 不用 fld（外層是 label，裡面再放勾選框會互相干擾）
+      parts.push(h('div', { class: 'field' }, h('label', { class: 'check' }, xferToggle, '這次要轉帳（入帳後同金額轉到另一個帳戶）'), xferHint, xferBox));
+      paintXfer();
+    }
     mount(body, banner, ...parts);
   }
   const save = h('button', { class: 'btn btn-primary', type: 'button', 'data-testid': 'confirm-save', onclick: async (e) => {
@@ -412,7 +432,12 @@ function openSimpleConfirm(group) {
           params.trade.payments = used.map((x) => ({ account: x.acct, amount: String(x.amt).replace(/,/g, '').trim() }));
         }
         if (!isGroup && first.type === '轉帳') params.trade.dstQty = params.trade.srcQty; // 轉帳：轉入金額跟轉出一樣
-        if (!isGroup && f.transferTouched && f.transferDate) params.trade.transferDate = f.transferDate; // 沒改過就不帶，後端用入帳那天
+        if (!isGroup && first.type === '收入') {
+          // 這次要不要轉、轉到哪裡都明講（不靠後端照定期設定猜），畫面上看到什麼就記什麼
+          if (f.xferOn && !f.xferTo) { showErr('transferTo', '請選擇要轉到哪個帳戶，或取消勾選「這次要轉帳」'); return; }
+          params.trade.transfer = !!f.xferOn;
+          if (f.xferOn) { params.trade.transferTo = f.xferTo; if (f.transferTouched && f.transferDate) params.trade.transferDate = f.transferDate; } // 日期沒改過就不帶，後端用入帳那天
+        }
         await api.call('confirmPending', params);
         sheet.close(); removePendingLocal(group); refreshInBackground(); toast('已確認入帳');
       } catch (err) {
@@ -727,7 +752,7 @@ export function openRecurringForm({ recurring = null, onDone } = {}) {
         const list = accounts.filter((a) => a.id === f.confirmTransferTo || ((!a.defaultSymbol || a.defaultSymbol === f.dstSymbol) && !['貸款', '應收', '應付'].includes(a.type)));
         parts.push(fld('confirmTransferTo', '確認後轉到（選填）', h('select', { 'data-testid': 'recurring-transfer-to', onchange: (e) => { f.confirmTransferTo = e.target.value; } },
           [h('option', { value: '' }, '（不轉）')].concat(list.map((a) => h('option', { value: a.id, selected: a.id === f.confirmTransferTo }, a.name)))),
-        '例如利息：在待辦確認金額時，同時記一筆同金額的轉帳，從入帳帳戶轉到這個帳戶（日期預設同一天，可以改）。入帳帳戶就是這個帳戶的話不會轉。'));
+        '例如利息：在待辦確認金額時，預設同時記一筆同金額的轉帳，從入帳帳戶轉到這個帳戶。確認當下可以取消「這次要轉帳」、改轉到別的帳戶或改日期。入帳帳戶就是這個帳戶的話不會轉。'));
       }
     } else if (f.type === '轉帳') {
       // 轉帳：轉出多少就轉入多少，金額和幣別只填一次
