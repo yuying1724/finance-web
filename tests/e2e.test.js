@@ -2535,3 +2535,76 @@ test('持股信託：投資頁「持股信託」顯示股數／累計提存／�
     assert.match(await page.locator('[data-testid=trust-recon-status]').innerText(), /對不上/);
   });
 });
+
+test('定期「確認後轉到」：在範本選帳戶；待辦確認利息時顯示會轉到哪裡、轉帳日期可改，確認後多一筆同金額的轉帳；作廢利息時轉帳一起作廢', { skip }, async () => {
+  await withApp({}, async (a) => {
+    const { page, s } = a;
+    const be = s.backend;
+    const today = be.ctx.FinDates.today(Date.now());
+    const main = be.call('upsertAccount', { account: { name: '甲銀-活存', type: '銀行', defaultSymbol: 'TWD' } }).data.account.id;
+    const save = be.call('upsertAccount', { account: { name: '甲銀-利息存戶', type: '銀行', defaultSymbol: 'TWD' } }).data.account.id;
+    const cat = be.call('bootstrap').data.categories.find((c) => c.name === '利息收入' && c.type === '收入').id;
+    const r = be.call('upsertRecurring', { recurring: { name: '甲銀-利息', freq: '每月', days: [Number(today.slice(8, 10))], holiday: '不調整', startDate: today, type: '收入', dstAccount: main, dstSymbol: 'TWD', categoryId: cat, mode: '提醒確認' } });
+    assert.ok(r.ok, JSON.stringify(r));
+    const rid = r.data.recurring.id;
+    await a.login(); await page.waitForSelector('[data-testid=networth]');
+    // 在範本上設定「確認後轉到」
+    await a.tab('recurring');
+    await page.click('[data-testid=recurring-item]:has-text("甲銀-利息") [data-testid=recurring-edit]');
+    await page.waitForSelector('.sheet [data-testid=recurring-transfer-to]');
+    assert.equal(await page.inputValue('.sheet [data-testid=recurring-transfer-to]'), '', '現有規則預設不轉');
+    await page.selectOption('.sheet [data-testid=recurring-transfer-to]', save);
+    await page.click('.sheet [data-testid=recurring-save]');
+    await page.waitForSelector('.sheet', { state: 'detached' });
+    await page.waitForSelector('[data-testid=recurring-item]:has-text("確認後轉到 甲銀-利息存戶")');
+    assert.equal(be.call('bootstrap').data.recurring.find((t) => t.id === rid).confirmTransferTo, save);
+    // 改成自動入帳就沒有這個欄位（沒有確認這一步）
+    await page.click('[data-testid=recurring-item]:has-text("甲銀-利息") [data-testid=recurring-edit]');
+    await page.waitForSelector('.sheet [data-testid=recurring-transfer-to]');
+    await page.selectOption('.sheet .field:has-text("執行方式") select', '自動入帳');
+    assert.equal(await page.locator('.sheet [data-testid=recurring-transfer-to]').count(), 0);
+    await page.click('.sheet button:has-text("取消")');
+    await page.waitForSelector('.sheet', { state: 'detached' });
+
+    // 排程產生待確認 → 到待辦確認
+    assert.equal(be.ctx.FinRecurringJob.runDaily(be.state.clock.now).created, 1);
+    await page.reload(); await page.waitForSelector('.tabbar a[data-tab=home]');
+    await a.tab('home'); await a.tab('todo');
+    await page.waitForSelector('[data-testid=todo-now] [data-testid=pending-item]:has-text("甲銀-利息")');
+    await page.click('[data-testid=pending-item]:has-text("甲銀-利息") [data-testid=confirm-pending]');
+    await page.waitForSelector('.sheet [data-testid=confirm-transfer-note]');
+    assert.match(await page.locator('.sheet [data-testid=confirm-transfer-note]').innerText(), /同金額的轉帳：甲銀-活存 → 甲銀-利息存戶/);
+    assert.equal(await page.inputValue('.sheet [data-testid=confirm-transfer-date]'), today, '轉帳日期預設同一天');
+    // 入帳帳戶改成目標帳戶：說明不會轉、轉帳日期收起來；改回來又出現
+    await page.selectOption('.sheet [data-testid=confirm-account]', save);
+    assert.match(await page.locator('.sheet [data-testid=confirm-transfer-note]').innerText(), /不會另外記轉帳/);
+    assert.equal(await page.locator('.sheet [data-testid=confirm-transfer-date]').isVisible(), false);
+    await page.selectOption('.sheet [data-testid=confirm-account]', main);
+    assert.equal(await page.locator('.sheet [data-testid=confirm-transfer-date]').isVisible(), true);
+    await page.fill('.sheet .field:has-text("金額（TWD）") input', '123');
+    await page.click('.sheet [data-testid=confirm-save]');
+    await page.waitForSelector('.sheet', { state: 'detached' });
+    const all = () => be.call('listTransactions', { filters: { includeVoid: true }, limit: 50 }).data.items;
+    let inc = null, xfer = null;
+    for (let i = 0; i < 50 && !xfer; i++) {
+      await page.waitForTimeout(100);
+      inc = all().find((x) => x.recurringId === rid && x.status === '有效');
+      xfer = inc ? all().find((x) => x.type === '轉帳' && x.relatedTxId === inc.id) : null;
+    }
+    assert.ok(inc && xfer, '確認後有利息和連帶的轉帳');
+    assert.deepEqual([inc.dstAccount, inc.dstQty, inc.recurringId], [main, 123, rid]);
+    assert.deepEqual([xfer.srcAccount, xfer.dstAccount, xfer.srcQty, xfer.dstQty, xfer.date, xfer.relatedTxId], [main, save, 123, 123, today, inc.id]);
+    const bal = (id) => (be.call('bootstrap').data.balances.find((x) => x.accountId === id) || { qty: 0 }).qty;
+    assert.equal(bal(main), 0); assert.equal(bal(save), 123);
+
+    // 交易頁作廢那筆利息：轉帳一起作廢
+    await a.tab('tx');
+    await page.waitForSelector('.list .item');
+    await page.click('.list .item:has-text("利息收入")');
+    await page.click('.sheet button:has-text("作廢")');
+    await page.click('.sheet button:has-text("作廢") >> nth=-1');
+    await page.waitForFunction(() => /連帶的轉帳也一起作廢/.test(document.body.innerText));
+    assert.deepEqual(all().filter((x) => x.id === inc.id || x.id === xfer.id).map((x) => x.status), ['作廢', '作廢']);
+    assert.equal(bal(save), 0, '沒有留下孤兒轉帳');
+  });
+});

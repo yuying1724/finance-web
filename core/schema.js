@@ -99,7 +99,10 @@ var FinSchema = (function () {
         // 2026-10-10 新增：「每N天」頻率的起算方式（固定＝從起始日每 N 天；實際日期＝從上一次實際付款／略過的日子再算 N 天）；2026-10-11 起「每N個月」也適用
         c('anchor', '起算方式'),
         // 2026-10-11 新增：各月預估（「1月:2500、3月:670」＝哪個月大約付多少；電費這種有季節的帳單用，確認入帳時自動更新成實際金額）
-        c('monthEstimates', '各月預估')],
+        c('monthEstimates', '各月預估'),
+        // 2026-12-21 新增：確認後轉到（收入＋提醒確認用，例如利息）：在待辦確認金額時，同時記一筆同金額的轉帳，從入帳帳戶轉到這個帳戶；
+        // 留空＝不轉；入帳帳戶就是這個帳戶也不轉。autoAdd：舊試算表第一次讀寫時自動補上這一欄
+        c('confirmTransferTo', '確認後轉到', 'text', false, true)],
     },
     prices: {
       sheet: '價格', idKey: 'symbol',
@@ -143,7 +146,7 @@ var FinSchema = (function () {
     ENUMS: ENUMS, ENABLED_TX_TYPES: ENABLED_TX_TYPES, LIABILITY_TYPES: LIABILITY_TYPES, TABLES: TABLES,
     OPTION_LISTS: OPTION_LISTS, OPTIONS_SHEET: OPTIONS_SHEET, SHEET_ORDER: SHEET_ORDER, headers: headers, colOf: colOf,
     DB_VERSION: 1,
-    APP_VERSION: '0.9.98',
+    APP_VERSION: '0.9.99',
   };
   return api;
 })();

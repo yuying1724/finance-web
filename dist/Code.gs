@@ -105,7 +105,10 @@ var FinSchema = (function () {
         // 2026-10-10 新增：「每N天」頻率的起算方式（固定＝從起始日每 N 天；實際日期＝從上一次實際付款／略過的日子再算 N 天）；2026-10-11 起「每N個月」也適用
         c('anchor', '起算方式'),
         // 2026-10-11 新增：各月預估（「1月:2500、3月:670」＝哪個月大約付多少；電費這種有季節的帳單用，確認入帳時自動更新成實際金額）
-        c('monthEstimates', '各月預估')],
+        c('monthEstimates', '各月預估'),
+        // 2026-12-21 新增：確認後轉到（收入＋提醒確認用，例如利息）：在待辦確認金額時，同時記一筆同金額的轉帳，從入帳帳戶轉到這個帳戶；
+        // 留空＝不轉；入帳帳戶就是這個帳戶也不轉。autoAdd：舊試算表第一次讀寫時自動補上這一欄
+        c('confirmTransferTo', '確認後轉到', 'text', false, true)],
     },
     prices: {
       sheet: '價格', idKey: 'symbol',
@@ -149,7 +152,7 @@ var FinSchema = (function () {
     ENUMS: ENUMS, ENABLED_TX_TYPES: ENABLED_TX_TYPES, LIABILITY_TYPES: LIABILITY_TYPES, TABLES: TABLES,
     OPTION_LISTS: OPTION_LISTS, OPTIONS_SHEET: OPTIONS_SHEET, SHEET_ORDER: SHEET_ORDER, headers: headers, colOf: colOf,
     DB_VERSION: 1,
-    APP_VERSION: '0.9.98',
+    APP_VERSION: '0.9.99',
   };
   return api;
 })();
@@ -1638,7 +1641,8 @@ var FinValidate = (function () {
         if (orig.srcSymbol === t.dstSymbol && t.dstQty !== null && t.dstQty > orig.srcQty) warnings.push('退款金額大於原消費金額');
       }
     } else if (t.type !== '退款') {
-      t.relatedTxId = '';
+      // 「確認後轉到」連帶產生的轉帳：關聯交易ID 記著是哪一筆收入帶出來的（作廢那筆收入時要一起作廢），編輯這筆轉帳時要留著
+      t.relatedTxId = t.type === '轉帳' && existing && existing.type === '轉帳' && existing.relatedTxId ? existing.relatedTxId : '';
     }
     if (t.type !== '股息') t.relatedSymbol = '';
 
@@ -3572,6 +3576,7 @@ var FinApi = (function () {
       o.templateName = tpl ? tpl.name : '';
       o.mode = tpl ? tpl.mode : '';
       o.anchor = tpl ? (tpl.anchor || '') : '';
+      if (tpl && t.type === '收入' && tpl.confirmTransferTo && c.accounts[tpl.confirmTransferTo]) o.confirmTransferTo = tpl.confirmTransferTo; // 確認時會連帶記一筆轉帳到這個帳戶
       if (tpl && FinRecurring.isActualAnchored(tpl)) { o.intervalDays = FinRecurring.intervalDays(tpl); o.intervalLabel = FinRecurring.intervalLabel(tpl); }
       if (t.type === '股息') {
         var di = c.instruments[t.relatedSymbol];
@@ -4747,6 +4752,16 @@ var FinApi = (function () {
           // wholeGroup：拆帳的一整組一起作廢／還原
           var targets = p.wholeGroup && row.groupId ? c.txRows.filter(function (t) { return t.groupId === row.groupId && from.indexOf(t.status) >= 0; }) : [row];
           if (!targets.some(function (t) { return t.id === row.id; })) targets.push(row);
+          // 「確認後轉到」連帶產生的轉帳（關聯交易ID＝這筆收入）跟著一起處理，不留下孤兒轉帳：
+          // 作廢收入 → 連帶的轉帳一起作廢；還原收入 → 只還原「當初跟它同一次一起作廢」的轉帳（更新時間相同），你另外單獨作廢的不動
+          targets.slice().forEach(function (src) {
+            if (src.type !== '收入') return;
+            c.txRows.forEach(function (t) {
+              if (t.type !== '轉帳' || t.relatedTxId !== src.id || from.indexOf(t.status) < 0) return;
+              if (to === '有效' && String(t.updatedAt) !== String(src.updatedAt)) return;
+              if (!targets.some(function (x) { return x.id === t.id; })) targets.push(t);
+            });
+          });
           var outs = targets.map(function (t) {
             var r2 = t.id === row.id ? row : FinRepo.findById('transactions', t.id);
             FinRepo.updateRow('transactions', r2._row, { status: to, updatedAt: now });
@@ -5911,6 +5926,14 @@ var FinApi = (function () {
       var badPart = meRaw.split(/[,，、;；]/).filter(function (x) { return x.trim(); }).length !== Object.keys(meObj).length;
       if (badPart) err('monthEstimates', '各月預估的格式是「月:金額」，例如 1月:2500、3月:670（金額要大於 0）');
     }
+    // 確認後轉到：確認金額時連帶記一筆同金額的轉帳（入帳帳戶 → 這個帳戶）。只有「收入＋提醒確認」才有確認金額這一步
+    var confirmTransferTo = str(a.confirmTransferTo);
+    if (confirmTransferTo) {
+      var cta = c.accounts[confirmTransferTo];
+      if (type !== '收入' || mode !== '提醒確認') err('confirmTransferTo', '「確認後轉到」只能用在「收入」＋「提醒確認」的定期（例如利息）');
+      else if (!cta) err('confirmTransferTo', '找不到「確認後轉到」的帳戶');
+      else if (cta.defaultSymbol && dstSymbol && cta.defaultSymbol !== dstSymbol) err('confirmTransferTo', '「' + cta.name + '」的幣別是 ' + cta.defaultSymbol + '，跟這筆收入的 ' + dstSymbol + ' 不同');
+    }
     if (anchor && FinSchema.ENUMS.recurAnchor.indexOf(anchor) < 0) err('anchor', '起算方式請選擇：' + FinSchema.ENUMS.recurAnchor.join('、'));
     if (anchor === '實際日期') {
       if (mode !== '提醒確認') err('anchor', '「從實際付款日起算」要搭配「提醒確認」（才知道你實際哪天付款）');
@@ -5921,7 +5944,7 @@ var FinApi = (function () {
       name: FinValidate.safeText(name), freq: freq, days: daysArr.slice().sort(function (x, y) { return x - y; }).join(','), holiday: holiday,
       startDate: startDate, endDate: endDate, type: type, srcAccount: srcAccount, srcSymbol: srcSymbol, srcQty: srcQty,
       dstAccount: dstAccount, dstSymbol: dstSymbol, dstQty: dstQty, categoryId: categoryId, mode: mode,
-      remindDays: remindDays, settleDays: settleDays, note: FinValidate.safeText(note), anchor: anchor, monthEstimates: monthEstimates,
+      remindDays: remindDays, settleDays: settleDays, note: FinValidate.safeText(note), anchor: anchor, monthEstimates: monthEstimates, confirmTransferTo: confirmTransferTo,
     };
     return { errors: errors, value: value };
   }
@@ -5942,7 +5965,7 @@ var FinApi = (function () {
         if (existing) {
           var patch = { name: v.name, freq: v.freq, days: v.days, holiday: v.holiday, startDate: v.startDate, endDate: v.endDate,
             type: v.type, srcAccount: v.srcAccount, srcSymbol: v.srcSymbol, srcQty: v.srcQty, dstAccount: v.dstAccount, dstSymbol: v.dstSymbol,
-            dstQty: v.dstQty, categoryId: v.categoryId, mode: v.mode, remindDays: v.remindDays, settleDays: v.settleDays, note: v.note, anchor: v.anchor, monthEstimates: v.monthEstimates, updatedAt: now };
+            dstQty: v.dstQty, categoryId: v.categoryId, mode: v.mode, remindDays: v.remindDays, settleDays: v.settleDays, note: v.note, anchor: v.anchor, monthEstimates: v.monthEstimates, confirmTransferTo: v.confirmTransferTo, updatedAt: now };
           FinRepo.updateRow('recurring', existing._row, patch);
           out = pub(existing); Object.keys(patch).forEach(function (k) { out[k] = patch[k]; });
           FinRepo.audit('修改', 'recurring', out.id, out.name, env.device);
@@ -5950,7 +5973,7 @@ var FinApi = (function () {
           out = { id: FinRepo.nextIds('recurring', 1)[0], name: v.name, freq: v.freq, days: v.days, holiday: v.holiday,
             startDate: v.startDate, endDate: v.endDate, type: v.type, srcAccount: v.srcAccount, srcSymbol: v.srcSymbol, srcQty: v.srcQty,
             dstAccount: v.dstAccount, dstSymbol: v.dstSymbol, dstQty: v.dstQty, categoryId: v.categoryId, mode: v.mode,
-            remindDays: v.remindDays, settleDays: v.settleDays, active: true, lastRun: '', note: v.note, anchor: v.anchor, monthEstimates: v.monthEstimates, createdAt: now, updatedAt: now };
+            remindDays: v.remindDays, settleDays: v.settleDays, active: true, lastRun: '', note: v.note, anchor: v.anchor, monthEstimates: v.monthEstimates, confirmTransferTo: v.confirmTransferTo, createdAt: now, updatedAt: now };
           FinRepo.append('recurring', [out]);
           FinRepo.audit('新增', 'recurring', out.id, out.name, env.device);
         }
@@ -6035,6 +6058,36 @@ var FinApi = (function () {
     return n;
   }
 
+  /**
+   * 「確認後轉到」：定期範本（收入＋提醒確認，例如利息）設了這個帳戶時，確認金額的同時連帶記一筆同金額的轉帳，
+   * 從實際入帳的帳戶轉到那個帳戶。回傳還沒寫入的轉帳（寫入前先檢查完），不用轉就回 null：
+   * 範本沒設、入帳帳戶就是那個帳戶（例如利息存戶自己的利息）、沒有金額。
+   * fin＝確認後這筆收入的 {date, dstAccount, dstSymbol, dstQty}；trade.transferDate＝轉帳日期（沒帶就跟入帳同一天）。
+   * 轉帳的「關聯交易ID」記這筆收入的交易ID：作廢／還原那筆收入時一起處理（見 setStatus），不會留下孤兒轉帳。
+   */
+  function confirmTransferFor(c, row, tpl, fin, trade) {
+    var to = tpl && !tpl._bad && row.type === '收入' ? str(tpl.confirmTransferTo) : '';
+    if (!to || to === fin.dstAccount || !(Number(fin.dstQty) > 0)) return null;
+    var tfail = function (field, msg) { return FinFail('VALIDATION', msg, { errors: [{ field: field, message: msg }], warnings: [] }); };
+    var date = fin.date;
+    var td = trade ? str(trade.transferDate) : '';
+    if (td) { if (!FinDates.isValid(td)) throw tfail('transferDate', '轉帳日期格式不正確'); date = td; }
+    var ta = c.accounts[to];
+    if (!ta) throw tfail('transferDate', '找不到這條定期設定的「確認後轉到」帳戶，請到「定期」修改這條規則');
+    var res = FinValidate.validateTransaction({ type: '轉帳', date: date, srcAccount: fin.dstAccount, srcSymbol: fin.dstSymbol, srcQty: fin.dstQty,
+      dstAccount: to, dstSymbol: fin.dstSymbol, dstQty: fin.dstQty, note: '定期：' + tpl.name + '（確認後轉到 ' + ta.name + '）' }, validationCtx(c, null));
+    if (!res.ok) throw tfail('transferDate', '連帶的轉帳（轉到「' + ta.name + '」）記不了：' + ((res.errors[0] || {}).message || '資料不正確'));
+    res.tx.relatedTxId = row.id;
+    return res.tx;
+  }
+  /** 把 confirmTransferFor 準備好的轉帳寫進去 */
+  function appendConfirmTransfer(tx, now, env) {
+    tx.id = FinRepo.nextIds('transactions', 1)[0]; tx.status = '有效'; tx.createdAt = now; tx.updatedAt = now;
+    FinRepo.append('transactions', [tx]);
+    FinRepo.audit('新增', 'transactions', tx.id, '確認後轉到：' + summarizeTx(tx), env.device);
+    return pub(tx);
+  }
+
   /** 確認一筆（或一組，例如貸款還款的本金＋利息）待確認交易；非投資類型可同時修改日期與兩端金額 */
   H.confirmPending = {
     fn: function (p, env) {
@@ -6054,11 +6107,13 @@ var FinApi = (function () {
         var out = [];
         if (legs.length > 1 || !p.trade) {
           // 一組交易（例如貸款還款的本金＋利息）或沒有帶修改資料：金額已由排程算好，直接確認、不改金額
+          var plainXfer = legs.length === 1 ? confirmTransferFor(c, row, row.recurringId ? FinRepo.findById('recurring', row.recurringId) : null, row, null) : null;
           legs.forEach(function (t) {
             FinRepo.updateRow('transactions', t._row, { status: '有效', updatedAt: now });
             FinRepo.audit('確認', 'transactions', t.id, summarizeTx(t), env.device);
             var o = pub(t); o.status = '有效'; o.updatedAt = now; out.push(o);
           });
+          if (plainXfer) out.push(appendConfirmTransfer(plainXfer, now, env));
         } else {
           var trade = p.trade || {};
           var patch = { status: '有效', updatedAt: now };
@@ -6155,6 +6210,10 @@ var FinApi = (function () {
             patch.srcQty = FinMoney.fromUnits(tUnits - pSum, pDec);
             patch.groupId = row.groupId || row.id;
           }
+          // 確認後轉到：連帶的轉帳先準備好（檢查不過就整筆不確認），等這筆收入寫入後一起寫
+          var etpl = row.recurringId ? FinRepo.findById('recurring', row.recurringId) : null;
+          var fin = {}; ['date', 'dstAccount', 'dstSymbol', 'dstQty'].forEach(function (k) { fin[k] = patch[k] !== undefined ? patch[k] : row[k]; });
+          var xfer = confirmTransferFor(c, row, etpl, fin, trade);
           FinRepo.updateRow('transactions', row._row, patch);
           FinRepo.audit('確認', 'transactions', row.id, (row.recurringId ? '定期確認入帳：' : '確認入帳：') + summarizeTx(row), env.device);
           if (extraLegs.length) {
@@ -6164,7 +6223,6 @@ var FinApi = (function () {
             FinRepo.audit('新增', 'transactions', xIds[0], '確認時混合付款，其他帳戶 ' + extraLegs.length + ' 筆：' + extraLegs.map(summarizeTx).join('；'), env.device);
           }
           // 各月預估：實際付了多少就記到那個月，明年同一期就用這個金額
-          var etpl = row.recurringId ? FinRepo.findById('recurring', row.recurringId) : null;
           if (etpl && !etpl._bad) {
             var paid = row.type === '收入' ? (patch.dstQty !== undefined ? patch.dstQty : row.dstQty) : (patch.srcQty !== undefined ? patch.srcQty : row.srcQty);
             if (paidTotal !== null) paid = paidTotal; // 混合付款：帳單金額是總額，不是主要帳戶付的那一部分
@@ -6176,6 +6234,7 @@ var FinApi = (function () {
           }
           var oo = pub(row); Object.keys(patch).forEach(function (k) { oo[k] = patch[k]; }); out.push(oo);
           extraLegs.forEach(function (lg) { out.push(pub(lg)); });
+          if (xfer) out.push(appendConfirmTransfer(xfer, now, env));
         }
         var res = { transactions: out };
         if (requestId) cachePut('req:' + requestId, JSON.stringify(res), 600);

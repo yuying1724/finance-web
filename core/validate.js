@@ -187,7 +187,8 @@ var FinValidate = (function () {
         if (orig.srcSymbol === t.dstSymbol && t.dstQty !== null && t.dstQty > orig.srcQty) warnings.push('退款金額大於原消費金額');
       }
     } else if (t.type !== '退款') {
-      t.relatedTxId = '';
+      // 「確認後轉到」連帶產生的轉帳：關聯交易ID 記著是哪一筆收入帶出來的（作廢那筆收入時要一起作廢），編輯這筆轉帳時要留著
+      t.relatedTxId = t.type === '轉帳' && existing && existing.type === '轉帳' && existing.relatedTxId ? existing.relatedTxId : '';
     }
     if (t.type !== '股息') t.relatedSymbol = '';
 

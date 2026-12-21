@@ -332,7 +332,18 @@ function openSimpleConfirm(group) {
     mount(body, banner, h('div', { class: 'notice', style: { marginBottom: '12px' } }, '這是一組交易（例如貸款還款的本金＋利息），金額已由攤還表算好，確認即可。'),
       h('ul', { class: 'list' }, group.map((t) => h('li', null, h('div', { class: 'item' }, h('div', { class: 'grow' }, legLabel(t)))))));
   } else {
-    const dateInput = h('input', { type: 'date', value: f.date, onchange: (e) => { f.date = e.target.value; } });
+    // 確認後轉到：這筆收入確認時會連帶記一筆轉帳（入帳帳戶 → 範本設定的帳戶），日期預設跟入帳同一天、可以改
+    const xferTo = first.type === '收入' && first.confirmTransferTo ? accountById(first.confirmTransferTo) : null;
+    const xferDate = xferTo ? h('input', { type: 'date', value: f.date, 'data-testid': 'confirm-transfer-date', onchange: (e) => { f.transferDate = e.target.value; f.transferTouched = true; } }) : null;
+    const xferNote = xferTo ? h('div', { class: 'notice', style: { marginBottom: '12px' }, 'data-testid': 'confirm-transfer-note' }) : null;
+    let xferField = null;
+    const paintXfer = () => {
+      if (!xferTo) return;
+      const same = f.dstAccount === xferTo.id, from = accountById(f.dstAccount);
+      xferNote.textContent = same ? `入帳帳戶就是「${xferTo.name}」，不會另外記轉帳。` : `確認後會同時記一筆同金額的轉帳：${from ? from.name : '入帳帳戶'} → ${xferTo.name}`;
+      xferField.style.display = same ? 'none' : '';
+    };
+    const dateInput = h('input', { type: 'date', value: f.date, onchange: (e) => { f.date = e.target.value; if (xferDate && !f.transferTouched) xferDate.value = f.date; } });
     const parts = [fld('date', first.anchor === '實際日期' ? '實際付款日' : '日期', dateInput,
       first.anchor === '實際日期' ? `下一次會從這天起算 ${first.intervalLabel || (first.intervalDays ? first.intervalDays + ' 天' : 'N 天')}` : null)];
     if (first.type === '收入' || first.type === '支出') {
@@ -341,7 +352,7 @@ function openSimpleConfirm(group) {
       const sym = first.type === '支出' ? first.srcSymbol : first.dstSymbol;
       f[key] = first[key];
       const opts = (state.data.accounts || []).filter((a) => a.active !== false && (a.id === first[key] || (['銀行', '數位錢包', '現金', '信用卡', '點數'].includes(a.type) && (!a.defaultSymbol || a.defaultSymbol === sym))));
-      parts.push(fld(key, first.type === '支出' ? '付款帳戶' : '入帳帳戶', h('select', { 'data-testid': 'confirm-account', onchange: (e) => { f[key] = e.target.value; if (f.repaintPays) f.repaintPays(); } },
+      parts.push(fld(key, first.type === '支出' ? '付款帳戶' : '入帳帳戶', h('select', { 'data-testid': 'confirm-account', onchange: (e) => { f[key] = e.target.value; if (f.repaintPays) f.repaintPays(); paintXfer(); } },
         opts.map((a) => h('option', { value: a.id, selected: a.id === first[key] }, a.name)))));
     }
     let paintPays = () => {};
@@ -386,6 +397,7 @@ function openSimpleConfirm(group) {
       parts.push(h('div', { class: 'field' }, toggle, box)); // 不用 fld（它外層是 label，裡面再放勾選框和按鈕會互相干擾）；錯誤訊息顯示在最上面的紅色提示
       f.repaintPays = paintPays;
     }
+    if (xferTo) { xferField = fld('transferDate', '轉帳日期', xferDate, '預設跟入帳同一天'); parts.push(xferNote, xferField); paintXfer(); }
     mount(body, banner, ...parts);
   }
   const save = h('button', { class: 'btn btn-primary', type: 'button', 'data-testid': 'confirm-save', onclick: async (e) => {
@@ -400,6 +412,7 @@ function openSimpleConfirm(group) {
           params.trade.payments = used.map((x) => ({ account: x.acct, amount: String(x.amt).replace(/,/g, '').trim() }));
         }
         if (!isGroup && first.type === '轉帳') params.trade.dstQty = params.trade.srcQty; // 轉帳：轉入金額跟轉出一樣
+        if (!isGroup && f.transferTouched && f.transferDate) params.trade.transferDate = f.transferDate; // 沒改過就不帶，後端用入帳那天
         await api.call('confirmPending', params);
         sheet.close(); removePendingLocal(group); refreshInBackground(); toast('已確認入帳');
       } catch (err) {
@@ -611,7 +624,7 @@ function templateRow(t) {
     h('div', { class: 'ico' }, icon('refresh')),
     h('button', { type: 'button', class: 'grow rec-row-main', 'aria-label': `編輯 ${t.name}`, 'data-testid': 'recurring-edit', onclick: () => openRecurringForm({ recurring: t }) },
       h('div', { class: 't' }, t.name, t.active ? '' : h('span', { class: 'badge warn', style: { marginLeft: '6px' } }, '已停用')),
-      h('div', { class: 's' }, [freqLabel(t), t.mode].join(' · ')),
+      h('div', { class: 's' }, [freqLabel(t), t.mode, t.confirmTransferTo && accountById(t.confirmTransferTo) ? `確認後轉到 ${accountById(t.confirmTransferTo).name}` : ''].filter(Boolean).join(' · ')),
       h('div', { class: 's' }, [a.amount === null ? '金額每次不同' : ((t.type === '收入' || t.type === '股息') ? '+' : '') + money(a.amount, a.symbol) + (seasonal ? '（平均，各月不同）' : ''), nextTxt].filter(Boolean).join(' · '))),
     h('button', { class: 'btn btn-sm ' + (t.active ? 'btn-danger' : ''), onclick: () => {
       // 樂觀更新：先在本機切換，背景送出，失敗自動還原
@@ -634,6 +647,9 @@ async function deleteTemplate(t) {
 }
 
 // ==================== 新增／編輯範本 ====================
+/** 「確認後轉到」只給「收入＋提醒確認」用（要有「確認金額」這一步） */
+function canTransferAfter(f) { return f.type === '收入' && f.mode === '提醒確認'; }
+
 export function openRecurringForm({ recurring = null, onDone } = {}) {
   const d = state.data;
   const editing = !!recurring;
@@ -643,12 +659,12 @@ export function openRecurringForm({ recurring = null, onDone } = {}) {
     srcAccount: recurring.srcAccount || '', srcSymbol: recurring.srcSymbol || '', srcQty: recurring.srcQty !== null && recurring.srcQty !== undefined ? String(recurring.srcQty) : '',
     dstAccount: recurring.dstAccount || '', dstSymbol: recurring.dstSymbol || '', dstQty: recurring.dstQty !== null && recurring.dstQty !== undefined ? String(recurring.dstQty) : '',
     categoryId: recurring.categoryId || '', remindDays: String(recurring.remindDays ?? 1), settleDays: recurring.settleDays !== null && recurring.settleDays !== undefined ? String(recurring.settleDays) : '',
-    note: recurring.note || '', anchor: recurring.anchor || '固定',
+    note: recurring.note || '', anchor: recurring.anchor || '固定', confirmTransferTo: recurring.confirmTransferTo || '',
     me: parseME(recurring.monthEstimates), meOn: Object.keys(parseME(recurring.monthEstimates)).length > 0,
   } : {
     name: '', freq: '每月', days: '', holiday: '順延', startDate: d.today, endDate: '', type: '支出', mode: '自動入帳',
     srcAccount: '', srcSymbol: 'TWD', srcQty: '', dstAccount: '', dstSymbol: 'TWD', dstQty: '',
-    categoryId: '', remindDays: '1', settleDays: '', note: '', anchor: '固定', me: {}, meOn: false,
+    categoryId: '', remindDays: '1', settleDays: '', note: '', anchor: '固定', confirmTransferTo: '', me: {}, meOn: false,
   };
   const { banner, fld, showErr, clearErr } = fieldHelpers();
   const accounts = d.accounts.filter((a) => a.active);
@@ -706,6 +722,13 @@ export function openRecurringForm({ recurring = null, onDone } = {}) {
       }
       parts.push(fld(isIncome ? 'dstQty' : 'srcQty', f.type === '股息' ? '預計金額（選填，留空等入帳時再填）' : '預計金額', h('input', { type: 'text', inputmode: 'decimal', value: isIncome ? f.dstQty : f.srcQty, oninput: (e) => { f[isIncome ? 'dstQty' : 'srcQty'] = e.target.value; } })));
       if (f.type === '收入' || f.type === '支出') parts.push(fld('categoryId', '分類', categorySel()));
+      if (canTransferAfter(f)) {
+        // 確認後轉到：利息這類「進帳後馬上轉到別的帳戶」的收入，確認金額時連帶記一筆同金額的轉帳
+        const list = accounts.filter((a) => a.id === f.confirmTransferTo || ((!a.defaultSymbol || a.defaultSymbol === f.dstSymbol) && !['貸款', '應收', '應付'].includes(a.type)));
+        parts.push(fld('confirmTransferTo', '確認後轉到（選填）', h('select', { 'data-testid': 'recurring-transfer-to', onchange: (e) => { f.confirmTransferTo = e.target.value; } },
+          [h('option', { value: '' }, '（不轉）')].concat(list.map((a) => h('option', { value: a.id, selected: a.id === f.confirmTransferTo }, a.name)))),
+        '例如利息：在待辦確認金額時，同時記一筆同金額的轉帳，從入帳帳戶轉到這個帳戶（日期預設同一天，可以改）。入帳帳戶就是這個帳戶的話不會轉。'));
+      }
     } else if (f.type === '轉帳') {
       // 轉帳：轉出多少就轉入多少，金額和幣別只填一次
       parts.push(
@@ -758,6 +781,7 @@ export function openRecurringForm({ recurring = null, onDone } = {}) {
       try {
         const payload = { ...f, days: f.days.split(',').map((s) => s.trim()).filter(Boolean).map(Number), monthEstimates: f.meOn && ['收入', '支出', '轉帳'].includes(f.type) ? formatME(f.me) : '' };
         delete payload.me; delete payload.meOn;
+        if (!canTransferAfter(payload)) payload.confirmTransferTo = ''; // 改了類型或執行方式：這個設定用不到，清掉
         if (payload.type === '轉帳') { payload.dstSymbol = payload.srcSymbol; payload.dstQty = payload.srcQty; }
         if (recurring) payload.id = recurring.id;
         const r = await api.call('upsertRecurring', { recurring: payload, expectedUpdatedAt: recurring ? recurring.updatedAt : undefined });

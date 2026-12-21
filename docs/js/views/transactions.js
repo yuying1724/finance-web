@@ -254,7 +254,8 @@ async function mutate(button, action, t, sheet, doneText) {
     retry: () => mutate(button, action, t, { close() {} }, doneText),
     failPrefix: '操作失敗，已還原：',
   });
-  if (r) toast(doneText);
+  // 「確認後轉到」連帶的轉帳會跟著那筆收入一起作廢／還原（後端回傳 txs），提示一下；清單等背景重新整理就會更新
+  if (r) toast(doneText + (r.txs && r.txs.length > 1 ? '（連帶的轉帳也一起' + (action === 'voidTransaction' ? '作廢' : '還原') + '）' : ''));
 }
 
 // ---------- 交易清單 ----------
