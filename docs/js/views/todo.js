@@ -4,7 +4,7 @@ import { state } from '../store.js';
 import { money, categoryInfo } from '../fmt.js';
 import { toast } from '../ui.js';
 import { write } from '../data.js';
-import { pendingRow, groupPending, checkDividendsNow } from './recurring.js';
+import { pendingRow, groupPending, checkDividendsNow, batchable, openBatchConfirm } from './recurring.js';
 import { cardRow, openPayForm } from './cards.js';
 import { openCollect } from './accounts.js';
 import { topupShort, openCashflow } from './cashflow.js';
@@ -146,10 +146,14 @@ export function renderTodo(root) {
   const b = todoBuckets();
   const d = state.data;
   const total = (d.pendingConfirmations || []).length;
+  const now = section('現在要處理', '7 天內可能不夠扣款的帳戶、日期到了的待確認，與 7 天內到期的信用卡帳單', b.nowC, b.nowP, 'todo-now', b.nowS);
+  if (batchable(b.nowP).length >= 2) {
+    now.querySelector('.card-title').appendChild(h('button', { class: 'btn btn-sm', type: 'button', 'data-testid': 'batch-open', onclick: () => openBatchConfirm(b.nowP) }, icon('check'), '一次確認多筆'));
+  }
   mount(root,
     h('div', { class: 'page-head' }, h('h1', null, '待辦'),
       h('button', { class: 'btn btn-sm', 'data-testid': 'check-dividends', onclick: (e) => checkDividendsNow(e.currentTarget) }, icon('coin'), '檢查股息')),
-    section('現在要處理', '7 天內可能不夠扣款的帳戶、日期到了的待確認，與 7 天內到期的信用卡帳單', b.nowC, b.nowP, 'todo-now', b.nowS),
+    now,
     checkSection(),
     receivableSection(),
     section('還沒到日子', '預估日期還沒到，先不用處理；如果已經提前入帳，也可以先確認。「提前準備」是 8～30 天後可能不夠扣款的帳戶（信用卡本期是預估，金額還會變）', b.laterC, b.laterP, 'todo-later', b.laterS, true),

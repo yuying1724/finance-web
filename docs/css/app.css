@@ -362,6 +362,8 @@ a.item { color: inherit; text-decoration: none; }
 .ft-x { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
 .ft-x-k { flex: none; }
 .ft-x-v { text-align: right; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.batch-row { cursor: pointer; }
+.batch-row input { width: 20px; height: 20px; flex: none; }
 .two-dates { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .two-dates input { flex: 1; min-width: 0; }
 .month-nav { margin-top: 6px; }

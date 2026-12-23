@@ -451,6 +451,16 @@ var FinApi = (function () {
     return bs && bs.calendar === '台灣+美國' ? ['台灣', '美國'] : ['台灣'];
   }
 
+  /** 這筆待確認為什麼不能「一次確認多筆」（要逐筆填）；可以就回空字串。只收金額、日期都不用再填的：收入、支出、轉帳（含貸款本金＋利息） */
+  function batchBlock(c, t, tpl) {
+    if (['收入', '支出', '轉帳'].indexOf(t.type) < 0) return '股息、買賣、換匯要填實際金額';
+    if (!(Number(t.srcAccount ? t.srcQty : t.dstQty) > 0)) return '還沒有金額';
+    if (t.date > c.today) return '日期還沒到';
+    if (tpl && !tpl._bad && FinRecurring.usesMonthEstimates(tpl)) return '每個月金額不同';
+    if (tpl && !tpl._bad && FinRecurring.isActualAnchored(tpl)) return '要填實際付款日';
+    return '';
+  }
+
   /** 「待確認」清單，附上範本名稱／執行方式；手動下單的買入範本另外算「建議金額」（見 core/recurring.js 的設計說明） */
   function pendingConfirmations(c) {
     var tplById = mapBy(c.recurringRows, 'id');
@@ -461,6 +471,7 @@ var FinApi = (function () {
       o.mode = tpl ? tpl.mode : '';
       o.anchor = tpl ? (tpl.anchor || '') : '';
       if (tpl && t.type === '收入' && tpl.confirmTransferTo && c.accounts[tpl.confirmTransferTo]) o.confirmTransferTo = tpl.confirmTransferTo; // 確認時會連帶記一筆轉帳到這個帳戶
+      o.batchable = !batchBlock(c, t, tpl);
       if (tpl && FinRecurring.isActualAnchored(tpl)) { o.intervalDays = FinRecurring.intervalDays(tpl); o.intervalLabel = FinRecurring.intervalLabel(tpl); }
       if (t.type === '股息') {
         var di = c.instruments[t.relatedSymbol];
@@ -2998,6 +3009,53 @@ var FinApi = (function () {
     return pub(tx);
   }
 
+  /** 照原本的金額和日期確認（不改內容），連同準備好的「確認後轉到」轉帳；回傳寫入後的交易 */
+  function confirmAsIs(legs, xfer, now, env) {
+    var out = legs.map(function (t) {
+      FinRepo.updateRow('transactions', t._row, { status: '有效', updatedAt: now });
+      FinRepo.audit('確認', 'transactions', t.id, summarizeTx(t), env.device);
+      var o = pub(t); o.status = '有效'; o.updatedAt = now; return o;
+    });
+    if (xfer) out.push(appendConfirmTransfer(xfer, now, env));
+    return out;
+  }
+
+  /**
+   * 一次確認多筆：p.items＝[{ id, updatedAt }]（一組多筆的只帶第一筆）。全部先檢查過才寫入，有一筆不行就都不確認，
+   * 不會只確認到一半；別台裝置已經處理過或改過的（updatedAt 不同）也會擋下來。
+   */
+  H.confirmPendingBatch = {
+    fn: function (p, env) {
+      var items = Array.isArray(p.items) ? p.items : [];
+      if (!items.length) throw FinFail('BAD_REQUEST', '沒有選要確認的交易');
+      if (items.length > 50) throw FinFail('BAD_REQUEST', '一次最多確認 50 筆');
+      var requestId = str(p.requestId).slice(0, 64);
+      return FinRepo.withLock(function () {
+        if (requestId) { var prev = cacheGet('req:' + requestId); if (prev) return JSON.parse(prev); }
+        var c = loadContext(env.now), now = ts(env.now), byId = mapBy(c.txRows, 'id'), tplById = mapBy(c.recurringRows, 'id'), used = {};
+        var plans = [];
+        items.forEach(function (it) {
+          var row = byId[str(it && it.id)], tpl = row ? tplById[row.recurringId] : null;
+          var no = function (code, why) { return FinFail(code, (row ? '「' + (tpl ? tpl.name : row.type) + '」' : '有一筆') + why + '，所以這次都沒有確認'); };
+          if (!row) throw no('NOT_FOUND', '找不到了');
+          if (used[row.id]) return;
+          if (row.status !== '待確認') throw no('BAD_STATE', '已經處理過了');
+          if (it.updatedAt && String(it.updatedAt) !== String(row.updatedAt)) throw no('CONFLICT', '剛剛被改過');
+          var legs = row.groupId ? c.txRows.filter(function (t) { return t.groupId === row.groupId && t.status === '待確認'; }) : [row];
+          legs.forEach(function (t) { used[t.id] = true; var why = batchBlock(c, t, tplById[t.recurringId]); if (why) throw no('BAD_STATE', why + '，要逐筆確認'); });
+          var xfer = null;
+          try { xfer = legs.length === 1 ? confirmTransferFor(c, row, tpl || null, row, null) : null; } catch (e) { throw no('VALIDATION', '的「確認後轉到」有問題（' + e.message + '）'); }
+          plans.push({ legs: legs, xfer: xfer });
+        });
+        var out = [];
+        plans.forEach(function (x) { out = out.concat(confirmAsIs(x.legs, x.xfer, now, env)); });
+        var res = { count: plans.length, transfers: plans.filter(function (x) { return x.xfer; }).length, transactions: out };
+        if (requestId) cachePut('req:' + requestId, JSON.stringify(res), 600);
+        return res;
+      });
+    },
+  };
+
   /** 確認一筆（或一組，例如貸款還款的本金＋利息）待確認交易；非投資類型可同時修改日期與兩端金額 */
   H.confirmPending = {
     fn: function (p, env) {
@@ -3018,12 +3076,7 @@ var FinApi = (function () {
         if (legs.length > 1 || !p.trade) {
           // 一組交易（例如貸款還款的本金＋利息）或沒有帶修改資料：金額已由排程算好，直接確認、不改金額
           var plainXfer = legs.length === 1 ? confirmTransferFor(c, row, row.recurringId ? FinRepo.findById('recurring', row.recurringId) : null, row, null) : null;
-          legs.forEach(function (t) {
-            FinRepo.updateRow('transactions', t._row, { status: '有效', updatedAt: now });
-            FinRepo.audit('確認', 'transactions', t.id, summarizeTx(t), env.device);
-            var o = pub(t); o.status = '有效'; o.updatedAt = now; out.push(o);
-          });
-          if (plainXfer) out.push(appendConfirmTransfer(plainXfer, now, env));
+          out = confirmAsIs(legs, plainXfer, now, env);
         } else {
           var trade = p.trade || {};
           var patch = { status: '有效', updatedAt: now };
@@ -3172,7 +3225,36 @@ var FinApi = (function () {
           FinRepo.updateRow('transactions', t._row, { status: '已略過', updatedAt: now });
           FinRepo.audit('略過', 'transactions', t.id, summarizeTx(t), env.device);
         });
-        return { count: legs.length };
+        return { count: legs.length, updatedAt: now };
+      });
+    },
+  };
+
+  /** 略過的還原成待確認（同一組、同一次略過的一起） */
+  H.unskipPending = {
+    fn: function (p, env) {
+      return FinRepo.withLock(function () {
+        var c = loadContext(env.now), row = loadTxForWrite(c, str(p.id));
+        if (row.status !== '已略過') throw FinFail('BAD_STATE', '這筆交易目前的狀態是「' + row.status + '」，不是略過');
+        checkExpected(row, p.expectedUpdatedAt);
+        var legs = row.groupId ? c.txRows.filter(function (t) { return t.groupId === row.groupId && t.status === '已略過' && String(t.updatedAt) === String(row.updatedAt); }) : [];
+        if (!legs.some(function (t) { return t.id === row.id; })) legs.push(row);
+        var tpl = row.recurringId ? mapBy(c.recurringRows, 'id')[row.recurringId] : null;
+        // 從實際付款日起算的一次只會有一筆：略過之後下一期已經產生的話，還原會變成兩筆
+        if (tpl && FinRecurring.isActualAnchored(tpl)) {
+          var next = c.txRows.filter(function (t) { return t.recurringId === tpl.id && t.status !== '作廢' && t.plannedDate > row.plannedDate; })[0];
+          if (next) throw FinFail('BAD_STATE', '略過之後，下一期（' + next.date + '）已經產生了，不能再還原這一期；這期如果真的有付，請直接記一筆');
+        }
+        var warnings = [];
+        if (row.type === '股息' && c.txRows.some(function (t) {
+          return t.type === '股息' && t.status === '有效' && t.relatedSymbol === row.relatedSymbol && t.date >= FinDates.addDays(row.date, -45) && t.date <= FinDates.addDays(row.date, 45);
+        })) warnings.push('前後 45 天內已經有一筆 ' + row.relatedSymbol + ' 的股息，確認前請看一下是不是同一筆');
+        var now = ts(env.now);
+        legs.forEach(function (t) {
+          FinRepo.updateRow('transactions', t._row, { status: '待確認', updatedAt: now });
+          FinRepo.audit('還原略過', 'transactions', t.id, summarizeTx(t), env.device);
+        });
+        return { count: legs.length, warnings: warnings };
       });
     },
   };

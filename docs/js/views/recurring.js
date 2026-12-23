@@ -270,7 +270,70 @@ async function skipGroup(group) {
   if (!ok) return;
   // 樂觀更新：先從本機的待確認清單拿掉這一組，背景送出，失敗自動還原
   const r = await write('skipPending', { id: group[0].id }, { optimistic: () => removePendingLocal(group), failPrefix: '略過失敗，已還原：' });
-  if (r) toast('已略過');
+  if (r) toast('已略過', { ms: 8000, action: { label: '復原', fn: () => unskip(group[0].id, () => {
+    const d = state.data; // 先放回清單（照日期排），背景再換成正式資料
+    d.pendingConfirmations = (d.pendingConfirmations || []).concat(group).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    return () => { removePendingLocal(group); };
+  }, r.updatedAt) } });
+}
+
+/** 略過的還原成待確認（略過後的「復原」、交易詳情都用這個） */
+export async function unskip(id, optimistic, expectedUpdatedAt) {
+  const r = await write('unskipPending', { id, expectedUpdatedAt }, { optimistic, failPrefix: '沒有還原：' });
+  if (r) toast(['已還原，在「待辦」等你確認'].concat(r.warnings || []).join('；'), r.warnings && r.warnings.length ? { ms: 8000 } : {});
+}
+
+/** 可以一次確認的（後端判斷：金額、日期都不用再填） */
+export function batchable(groups) { return groups.filter((g) => g.every((t) => t.batchable)); }
+
+/** 一次確認多筆：列出金額、日期、帳戶，勾選後一起照原本的金額入帳。預設都不勾，看過金額再勾 */
+export function openBatchConfirm(groups) {
+  const list = batchable(groups), rest = groups.length - list.length, picked = new Set();
+  let requestId = api.newRequestId();
+  const banner = h('div', { class: 'notice bad', role: 'alert', style: { display: 'none', marginBottom: '10px' } });
+  const name = (id) => (accountById(id) || {}).name || '';
+  const amt = (t) => (t.srcAccount ? (t.type === '支出' ? '-' : '') + money(t.srcQty, t.srcSymbol, { noMask: true }) : '+' + money(t.dstQty, t.dstSymbol, { noMask: true }));
+  const checks = list.map((g) => h('input', { type: 'checkbox', 'data-testid': 'batch-check', onchange: (e) => { if (e.target.checked) picked.add(g); else picked.delete(g); paint(); } }));
+  const rows = list.map((g, i) => {
+    const t = g[0], to = t.type === '收入' && t.confirmTransferTo && t.confirmTransferTo !== t.dstAccount ? name(t.confirmTransferTo) : '';
+    return h('li', null, h('label', { class: 'item batch-row', 'data-testid': 'batch-row' }, checks[i],
+      h('div', { class: 'grow', style: { minWidth: 0 } }, h('div', { class: 't' }, t.templateName || t.type),
+        h('div', { class: 's' }, dateLabel(t.date, state.data.today) + '　' + [name(t.srcAccount), name(t.dstAccount)].filter(Boolean).join(' → ') + (to ? `　確認後轉到 ${to}` : ''))),
+      h('div', { style: { textAlign: 'right' } }, g.map((x) => h('div', { class: 'amt' }, amt(x))))));
+  });
+  const all = h('button', { type: 'button', class: 'chip chip-sm', style: { flex: 'none' }, 'data-testid': 'batch-all', onclick: () => {
+    const on = picked.size < list.length;
+    list.forEach((g, i) => { checks[i].checked = on; if (on) picked.add(g); else picked.delete(g); });
+    paint();
+  } });
+  const save = h('button', { class: 'btn btn-primary', type: 'button', 'data-testid': 'batch-save', onclick: async (e) => {
+    banner.style.display = 'none';
+    const sel = list.filter((g) => picked.has(g));
+    await withBusy(e.currentTarget, async () => {
+      try {
+        const r = await api.call('confirmPendingBatch', { items: sel.map((g) => ({ id: g[0].id, updatedAt: g[0].updatedAt })), requestId });
+        sheet.close(); sel.forEach(removePendingLocal); refreshInBackground();
+        toast(`已確認 ${r.count} 筆` + (r.transfers ? `，連帶轉帳 ${r.transfers} 筆` : ''));
+      } catch (err) {
+        if (['CONFLICT', 'BAD_STATE', 'NOT_FOUND'].includes(err.code)) { sheet.close(); refreshInBackground(); toast(errorText(err) + '。已更新清單，請再選一次', { kind: 'bad', ms: 8000 }); return; }
+        banner.style.display = ''; mount(banner, errorText(err));
+      }
+    });
+  } }, '確認');
+  /** 勾選有變：換一個 requestId；勾選沒變（例如連線逾時再按一次）就沿用，後端不會重複入帳 */
+  function paint() {
+    requestId = api.newRequestId();
+    save.textContent = picked.size ? `確認 ${picked.size} 筆` : '確認';
+    save.disabled = !picked.size;
+    all.textContent = picked.size < list.length ? '全選' : '全部取消';
+  }
+  const sheet = openSheet({ title: '一次確認多筆', dismissable: false,
+    body: h('div', { 'data-testid': 'batch-sheet' }, banner,
+      h('div', { class: 'row-flex', style: { justifyContent: 'space-between', gap: '8px' } }, h('div', { class: 'muted small' }, '會照這裡的金額和日期入帳。金額跟實際不一樣的不要勾，回去按那一筆的「確認」修改。'), all),
+      h('ul', { class: 'list' }, rows),
+      rest ? h('div', { class: 'muted small', style: { marginTop: '8px' } }, `另外 ${rest} 筆要逐筆確認（股息、買賣、還沒有金額、各月金額不同，或要填實際付款日）。`) : null),
+    footer: [h('button', { class: 'btn', type: 'button', onclick: () => sheet.close() }, '取消'), save] });
+  paint();
 }
 
 /** 把一組待確認交易從本機清單移除，回傳還原函式 */

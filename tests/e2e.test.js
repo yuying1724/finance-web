@@ -284,7 +284,7 @@ test('交易清單：篩選、開啟詳情、編輯、作廢、顯示已作廢�
     await page.click('.sheet button:has-text("作廢")');
     await page.click('.sheet button:has-text("作廢") >> nth=-1');
     await page.waitForFunction(() => /沒有符合條件/.test(document.body.innerText));
-    await page.check('text=顯示已作廢的交易');
+    await page.check('text=顯示已作廢、略過的交易');
     await page.waitForSelector('.list .item.voided');
     await page.click('.list .item.voided');
     await page.click('.sheet button:has-text("還原")');
@@ -2831,5 +2831,41 @@ test('交易頁期間與篩選：從首頁或帳戶點進來不留上次的篩�
     await page.fill('input[aria-label=搜尋]', '0050'); await count(2);
     await page.fill('input[aria-label=搜尋]', '7000'); await page.waitForSelector('.empty'); await period('all'); await count(1);
     if (process.env.FIN_SHOT) await page.screenshot({ path: process.env.FIN_SHOT + '-all.png', fullPage: true });
+  });
+});
+
+test('待辦：一次確認多筆（預設不勾、全選、確認後入帳）；略過後可以「復原」，也能從交易詳情還原', { skip }, async () => {
+  await withApp({ demo: false }, async (a) => {
+    const { page } = a, be = a.s.backend;
+    const ok = (r) => { assert.ok(r.ok, JSON.stringify(r)); return r.data; };
+    const today = be.ctx.FinDates.today(Date.now()), day = Number(today.slice(8));
+    const bank = ok(be.call('upsertAccount', { account: { name: '甲銀', type: '銀行', defaultSymbol: 'TWD' } })).account.id;
+    const categoryId = be.call('bootstrap').data.categories.find((c) => c.name === '早餐').id;
+    const rule = (name, srcQty) => ok(be.call('upsertRecurring', { recurring: { name, freq: '每月', days: [day], holiday: '不調整', startDate: today, type: '支出', mode: '提醒確認', srcAccount: bank, srcSymbol: 'TWD', srcQty, categoryId } }));
+    rule('房租', 12000); rule('網路費', 799); rule('訂閱', 390); rule('電話費', null);
+    await a.login(); await page.waitForSelector('[data-testid=networth]'); await a.tab('todo');
+    const items = (n) => page.waitForFunction((x) => document.querySelectorAll('[data-testid=todo-now] [data-testid=pending-item]').length === x, n);
+    await items(4);
+    // 略過 → 復原
+    await page.click('[data-testid=pending-item]:has-text("房租") button:text-is("略過")'); await page.click('.sheet .btn-danger');
+    await page.click('.toast button:text-is("復原")'); await items(4);
+    await page.waitForFunction(() => /已還原，在「待辦」等你確認/.test(document.body.innerText));
+    // 略過 → 之後從交易詳情還原
+    await page.click('[data-testid=pending-item]:has-text("訂閱") button:text-is("略過")'); await page.click('.sheet .btn-danger'); await items(3);
+    await a.tab('tx'); await page.check('text=顯示已作廢、略過的交易'); await page.click('.item.voided:has-text("訂閱")');
+    await page.click('.sheet button:text-is("還原成待確認")'); await page.waitForSelector('.item.voided', { state: 'detached' });
+    await a.tab('todo'); await items(4);
+    // 一次確認
+    await page.click('[data-testid=batch-open]'); await page.waitForSelector('[data-testid=batch-sheet]');
+    assert.equal(await page.locator('[data-testid=batch-row]').count(), 3); assert.match(await page.locator('[data-testid=batch-sheet]').innerText(), /另外 1 筆要逐筆確認/);
+    const save = page.locator('[data-testid=batch-save]'); assert.equal(await save.isDisabled(), true, '預設都不勾');
+    await page.click('[data-testid=batch-all]'); assert.equal(await save.innerText(), '確認 3 筆');
+    await page.click('[data-testid=batch-row]:has-text("訂閱")'); assert.equal(await save.innerText(), '確認 2 筆');
+    assert.deepEqual(await page.locator('[data-testid=batch-check]').evaluateAll((l) => l.map((x) => x.checked)), (await page.locator('[data-testid=batch-row]').allInnerTexts()).map((s) => !s.includes('訂閱')), '打勾的跟要確認的一致');
+    await page.waitForTimeout(300); // 勾勾的動畫
+    if (process.env.FIN_SHOT) await page.screenshot({ path: process.env.FIN_SHOT + '-batch.png' });
+    await save.click(); await items(2);
+    assert.equal(be.call('bootstrap').data.balances.find((x) => x.accountId === bank).qty, -12799);
+    assert.equal(await page.locator('[data-testid=batch-open]').count(), 0, '只剩一筆能一起確認的就不用這個按鈕');
   });
 });

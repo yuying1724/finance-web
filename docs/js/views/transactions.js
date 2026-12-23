@@ -7,6 +7,7 @@ import { openSheet, confirmDialog, toast, errorText, loading } from '../ui.js';
 import { openTxForm } from './txform.js';
 import { write, applyTxLocal } from '../data.js';
 import { installmentOf, installmentText, openSetInstallment, togglePayoff, toggleRemainder } from './installments.js';
+import { unskip } from './recurring.js';
 import { mountSpending } from './spending.js';
 
 // ---------- 共用：把一筆交易轉成畫面上的資訊 ----------
@@ -187,7 +188,7 @@ function openSplitDate(g) {
 export function txRow(t) {
   if (t.__split) return splitRow(t);
   const d = describe(t);
-  return h('button', { class: 'item' + (t.status === '作廢' ? ' voided' : ''), onclick: () => openTxDetail(t) },
+  return h('button', { class: 'item' + (t.status === '作廢' || t.status === '已略過' ? ' voided' : ''), onclick: () => openTxDetail(t) },
     h('div', { class: 'ico', style: d.color ? catIconStyle(d.color) : null }, icon(d.icon)),
     h('div', { class: 'grow' }, h('div', { class: 't' }, d.title, t.status !== '有效' ? h('span', { class: 'badge warn', style: { marginLeft: '6px' } }, t.status) : null), h('div', { class: 's' }, d.sub)),
     h('div', { class: amountClass(d.kind) }, d.text));
@@ -241,6 +242,8 @@ export function openTxDetail(t) {
     }));
   } else if (t.status === '作廢') {
     actions.appendChild(btn('還原', 'btn-primary', (e) => mutate(e.currentTarget, 'restoreTransaction', t, sheet, '已還原')));
+  } else if (t.status === '已略過') {
+    actions.appendChild(btn('還原成待確認', 'btn-primary', () => { sheet.close(); unskip(t.id, null, t.updatedAt); }));
   }
   sheet.el.appendChild(actions);
 }
@@ -413,7 +416,7 @@ export function renderTransactions(root, route) {
   const search = h('input', { type: 'search', placeholder: '搜尋', value: S.filters.q, 'aria-label': '搜尋',
     // 關鍵字馬上記下來，只有查詢延後；延後的查詢用「目前畫面」的 load（中間重畫過的話，舊畫面的 load 會把結果畫到看不到的地方）
     oninput: (e) => { S.filters.q = e.target.value; if (!e.target.value.trim()) S.qMonth = false; clearTimeout(S.timer); S.seq++; /* 還沒回來的是上一個關鍵字的結果，不要了 */ S.timer = setTimeout(() => S.load(), 250); } });
-  const voidToggle = h('label', { class: 'check small muted' }, h('input', { type: 'checkbox', checked: S.filters.includeVoid, onchange: (e) => { S.filters.includeVoid = e.target.checked; load(); } }), '顯示已作廢的交易');
+  const voidToggle = h('label', { class: 'check small muted' }, h('input', { type: 'checkbox', checked: S.filters.includeVoid, onchange: (e) => { S.filters.includeVoid = e.target.checked; load(); } }), '顯示已作廢、略過的交易');
 
   mount(root,
     h('div', { class: 'page-head' }, h('h1', null, '交易'), viewSeg()),
