@@ -2467,6 +2467,49 @@ test('交易頁篩選：分類選單跟著類型走（收入只列收入分類�
   });
 });
 
+test('交易頁篩選合計：有篩選才顯示；大分類連子分類、退款扣支出、外幣分開、轉帳另列；換月份與搜尋跟著變', { skip }, async () => {
+  await withApp({ demo: false }, async (a) => {
+    const { page } = a, be = a.s.backend;
+    const today = be.ctx.FinDates.today(Date.now());
+    const ok = (r) => { assert.ok(r.ok, JSON.stringify(r)); return r.data; };
+    const acct = (name, sym) => ok(be.call('upsertAccount', { account: { name, type: '銀行', defaultSymbol: sym } })).account.id;
+    const bank = acct('甲銀', 'TWD'), bank2 = acct('乙銀', 'TWD'), usd = acct('美元戶', 'USD');
+    const cats = be.call('bootstrap').data.categories;
+    const cat = (n) => cats.find((c) => c.name === n && c.type === '支出').id;
+    const add = (tx) => ok(be.call('addTransaction', { tx: { date: today, ...tx } }));
+    add({ type: '支出', srcAccount: bank, srcSymbol: 'TWD', srcQty: 1300, categoryId: cat('早餐'), merchant: '早餐店' });
+    add({ type: '退款', dstAccount: bank, dstSymbol: 'TWD', dstQty: 100, categoryId: cat('午餐') });
+    add({ type: '支出', srcAccount: usd, srcSymbol: 'USD', srcQty: 12.5, categoryId: cat('晚餐') });
+    add({ type: '支出', srcAccount: bank, srcSymbol: 'TWD', srcQty: 40, categoryId: cat('大眾運輸') });
+    add({ type: '轉帳', srcAccount: bank, srcSymbol: 'TWD', srcQty: 5000, dstAccount: bank2, dstSymbol: 'TWD', dstQty: 5000 });
+    await a.login(); await page.waitForSelector('[data-testid=networth]');
+    await page.evaluate(() => { location.hash = '#/tx'; });
+    await page.waitForSelector('.day-head');
+    const box = page.locator('[data-testid=filter-totals]');
+    assert.equal(await box.count(), 0, '沒篩選時不顯示');
+    const count = (n) => page.waitForFunction((x) => (document.querySelector('[data-testid=ft-count]') || {}).textContent === `共 ${x} 筆`, n);
+    const val = (sym, id) => page.locator(`[data-testid=ft-cur][data-symbol=${sym}] [data-testid=${id}]`).innerText();
+
+    await page.selectOption('[data-testid=tx-cat-filter]', cat('飲食')); await count(3);
+    assert.deepEqual([await val('TWD', 'ft-income'), await val('TWD', 'ft-expense'), await val('TWD', 'ft-net')], ['NT$0', 'NT$1,200', '-NT$1,200']);
+    assert.match(await val('TWD', 'ft-offset'), /退款／回饋 NT\$100/);
+    assert.equal(await val('USD', 'ft-expense'), 'US$12.50');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '手機寬度不會橫向捲動');
+    if (process.env.FIN_SHOT) await page.screenshot({ path: process.env.FIN_SHOT, fullPage: true });
+
+    await page.selectOption('[data-testid=tx-cat-filter]', '');
+    await page.selectOption('select[aria-label=帳戶]', bank); await count(4);
+    assert.match(await val('TWD', 'ft-transfer'), /轉帳 NT\$5,000（不算收支）/);
+    assert.equal(await val('TWD', 'ft-expense'), 'NT$1,240');
+
+    await page.click('[aria-label=上個月]');
+    await page.waitForSelector('.empty');
+    assert.equal(await box.count(), 0, '上個月沒有符合的交易');
+    await page.fill('input[aria-label=搜尋]', '早餐店'); await count(1);
+    assert.equal(await val('TWD', 'ft-expense'), 'NT$1,300', '搜尋是全部期間');
+  });
+});
+
 test('持股信託：投資頁「持股信託」顯示股數／累計提存／剩餘現金並可對帳；每月買入的確認畫面自動算成交金額，備註寫進交易', { skip }, async () => {
   await withApp({}, async (a) => {
     const { page, s } = a;

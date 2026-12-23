@@ -258,6 +258,31 @@ async function mutate(button, action, t, sheet, doneText) {
   if (r) toast(doneText + (r.txs && r.txs.length > 1 ? '（連帶的轉帳也一起' + (action === 'voidTransaction' ? '作廢' : '還原') + '）' : ''));
 }
 
+// ---------- 篩選結果的合計 ----------
+/** 後端 listTransactions 的 totals → 畫面；各幣別一塊、不換算成台幣 */
+function totalsBox(t) {
+  const cell = (k, v, id, cls) => h('div', { class: 'stat' }, h('div', { class: 'k' }, k), h('div', { class: 'v ' + (cls || ''), 'data-testid': id }, v));
+  const flow = t.incomeCount + t.expenseCount + t.offsetCount > 0;
+  const blocks = t.currencies.map((c) => {
+    const hasFlow = c.income !== 0 || c.expense !== 0 || c.offset !== 0;
+    return h('div', { class: 'ft-cur', 'data-testid': 'ft-cur', 'data-symbol': c.symbol },
+      t.currencies.length > 1 ? h('div', { class: 'ft-sym muted small' }, c.symbol) : null,
+      hasFlow ? h('div', { class: 'stats' }, cell('收入合計', money(c.income, c.symbol), 'ft-income', c.income > 0 ? 'amt-pos' : ''), cell('支出合計', money(c.expense, c.symbol), 'ft-expense'),
+        cell('淨額', money(c.net, c.symbol, { sign: true }), 'ft-net', c.net > 0 ? 'amt-pos' : '')) : null,
+      c.offset ? h('div', { class: 'muted small', 'data-testid': 'ft-offset' }, `支出已扣掉退款／回饋 ${money(c.offset, c.symbol)}`) : null,
+      c.transfer ? h('div', { class: 'muted small', 'data-testid': 'ft-transfer' }, `轉帳 ${money(c.transfer, c.symbol)}（不算收支）`) : null);
+  });
+  const parts = [];
+  if (flow) parts.push(`收入 ${t.incomeCount} 筆`, `支出 ${t.expenseCount} 筆`);
+  if (t.offsetCount) parts.push(`退款／回饋 ${t.offsetCount} 筆`);
+  if (t.transferCount) parts.push(`轉帳 ${t.transferCount} 筆`);
+  if (t.other) parts.push(`其他 ${t.other} 筆（換匯、投資、調整，不算收支）`);
+  if (t.excluded) parts.push(`未計入 ${t.excluded} 筆（待確認、作廢等）`);
+  return h('div', { class: 'ft', 'data-testid': 'filter-totals' },
+    h('div', { class: 'ft-head' }, h('b', null, '篩選合計'), h('span', { 'data-testid': 'ft-count' }, `共 ${t.count} 筆`)),
+    blocks, h('div', { class: 'muted small', 'data-testid': 'ft-counts' }, parts.join('・')));
+}
+
 // ---------- 交易清單 ----------
 const S = { view: 'list', ym: null, filters: { type: '', accountId: '', categoryId: '', q: '', includeVoid: false }, seq: 0, acctParam: null, cache: null /* 上一次的查詢結果 { key, list, sum }：重畫時先顯示，避免每次都閃「載入中…」 */ };
 
@@ -353,6 +378,9 @@ export function renderTransactions(root, route) {
         listBox.appendChild(h('div', { class: 'empty' }, h('div', { class: 'big' }, icon('list')), S.filters.q || S.filters.type || S.filters.accountId || S.filters.categoryId ? '沒有符合條件的交易' : '這個月還沒有交易'));
         return;
       }
+      // 有篩選時才顯示合計（沒篩選時上面已經有整個月的統計）；舊版後端沒有 totals 就不顯示
+      const f = S.filters;
+      if (list.totals && (f.type || f.accountId || f.categoryId || f.q.trim())) listBox.appendChild(totalsBox(list.totals));
       for (const g of groupRows(list.items)) {
         listBox.appendChild(h('div', { class: 'day-head' }, h('span', null, g.label)));
         listBox.appendChild(h('ul', { class: 'list' }, g.items.map((t) => h('li', null, txRow(t)))));
@@ -371,7 +399,7 @@ export function renderTransactions(root, route) {
       // 有關鍵字時搜尋全部期間（不限當月），像其他記帳軟體的全域搜尋；沒有關鍵字才照月份列
       const allTime = !!S.filters.q.trim();
       const [list, sum] = await Promise.all([
-        api.call('listTransactions', { filters: { ...(allTime ? {} : { from: range.from, to: range.to }), ...S.filters }, limit: 500 }),
+        api.call('listTransactions', { filters: { ...(allTime ? {} : { from: range.from, to: range.to }), ...S.filters }, limit: 500, totals: true }),
         api.call('monthSummary', { ym: S.ym }),
       ]);
       if (my !== S.seq) return;

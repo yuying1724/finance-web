@@ -1221,7 +1221,10 @@ var FinApi = (function () {
       var all = FinLedger.filterTransactions(c.txRows, filters, { accounts: c.accounts, categories: c.categories });
       var limit = Math.min(MAX_PAGE, Math.max(1, Number(p.limit) || 50));
       var offset = Math.max(0, Number(p.offset) || 0);
-      return { items: all.slice(offset, offset + limit).map(pub), total: all.length };
+      var out = { items: all.slice(offset, offset + limit).map(pub), total: all.length };
+      // p.totals：連同篩選結果的合計一起回傳（算全部符合的交易，不受 limit 影響）
+      if (p.totals) out.totals = FinReport.listTotals(all, { accounts: c.accounts, categories: c.categories, instruments: c.instruments, base: c.base });
+      return out;
     },
   };
 

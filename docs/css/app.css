@@ -349,6 +349,13 @@ a.item { color: inherit; text-decoration: none; }
 .recon-list .check { padding-top: 2px; }
 .recon-list .grow { cursor: pointer; }
 .recon-list .s { white-space: normal; }
+/* 交易頁：篩選合計 */
+.ft { padding: 10px 12px; margin: 4px 0 8px; border: 1px solid var(--line); border-radius: 12px; line-height: 1.6; }
+.ft-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.ft-cur { padding: 6px 0; }
+.ft-cur + .ft-cur { border-top: 1px dashed var(--line); }
+.ft .stat { min-width: 0; }
+.ft .stat .v { overflow-wrap: anywhere; }
 /* 首頁月份卡片：投資收益（股息＋已實現損益） */
 .iv-line { display: block; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); color: var(--text); text-decoration: none; }
 .iv-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
