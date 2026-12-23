@@ -39,9 +39,6 @@ export function renderHome(root) {
     h('div', { class: 'label' }, '淨資產'),
     h('div', { class: 'big', 'data-testid': 'networth' }, money(nw.total, base, { whole: true })),
     h('div', { class: 'muted small' }, `資產 ${money(nw.assets, base, { whole: true })}　負債 ${money(nw.liabilities, base, { whole: true })}`)));
-  if (d.accounts.length) children.push(netWorthTrendCard());
-  const alloc = allocationCard();
-  if (alloc) children.push(alloc);
 
   if (nw.missing.length) {
     children.push(h('div', { class: 'notice' }, icon('alert'), h('div', null,
@@ -69,6 +66,11 @@ export function renderHome(root) {
       stat('支出', money(m.expense, base, { whole: true })),
       stat('結餘', money(m.net, base, { sign: true, whole: true }), m.net > 0 ? 'pos' : '')),
     investLine(d.invest, base)));
+
+  // 走勢、資產配置比較高，放在每天會看的待辦和本月收支後面
+  if (d.accounts.length) children.push(netWorthTrendCard());
+  const alloc = allocationCard();
+  if (alloc) children.push(alloc);
 
   // 帳戶
   const active = d.accounts.filter((a) => a.active || d.netWorth.byAccount[a.id]);

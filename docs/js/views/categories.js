@@ -29,7 +29,9 @@ export function renderCategories(root, { subtabs }) {
     card);
 }
 
-export function openCategoryForm({ category = null, parentId = '', type = '支出' } = {}) {
+/** onDone(新分類或 null)：從記帳、定期表單開的時候用，關掉之後（不管有沒有新增）讓原本的表單更新選項 */
+export function openCategoryForm({ category = null, parentId = '', type = '支出', onDone = null } = {}) {
+  let saved = null;
   const d = state.data;
   const editing = !!category;
   const f = category ? { name: category.name, icon: category.icon, color: category.color || '#b3a58c', parentId: category.parentId } : { name: '', icon: '', color: '#b3a58c', parentId };
@@ -43,8 +45,11 @@ export function openCategoryForm({ category = null, parentId = '', type = '支�
     await withBusy(e.currentTarget, async () => {
       try {
         const r = await api.call('upsertCategory', { category: { id: category ? category.id : undefined, type: catT, ...f, name: f.name.trim() }, expectedUpdatedAt: category ? category.updatedAt : undefined });
-        sheet.close(); mergeRow('categories', 'id', r.category); refreshInBackground(); toast(editing ? '已儲存' : '已新增分類');
-      } catch (err) { banner.style.display = ''; mount(banner, errorText(err)); }
+        mergeRow('categories', 'id', r.category); saved = r.category; sheet.close(); refreshInBackground(); toast(editing ? '已儲存' : '已新增分類');
+      } catch (err) {
+        banner.style.display = ''; mount(banner, errorText(err));
+        if (!editing) refreshInBackground(); // 可能其實已經建好（連線逾時、別台裝置剛加）：抓最新的分類，關掉就選得到
+      }
     });
   } }, editing ? '儲存' : '新增');
 
@@ -77,6 +82,7 @@ export function openCategoryForm({ category = null, parentId = '', type = '支�
           parentOptions.map((p) => h('option', { value: p.id, selected: p.id === f.parentId }, p.name))),
         hasKids ? h('div', { class: 'muted small' }, '這個分類底下有子分類，不能再放到別的分類底下。') : null)),
     footer: [toggle, h('button', { class: 'btn', type: 'button', onclick: () => sheet.close() }, '取消'), save].filter(Boolean),
+    onClose: () => { if (onDone) onDone(saved); },
   });
   return sheet;
 }

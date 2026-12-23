@@ -72,3 +72,12 @@ test('從實際付款日起算的：略過後下一期已經產生，就不能�
   const r = s.b.call('unskipPending', { id: p.id, expectedUpdatedAt: sk.updatedAt });
   assert.equal(r.error.code, 'BAD_STATE'); assert.match(r.error.message, /下一期（2026-12-15）已經產生/);
 });
+
+test('新增分類重名：那一個是停用的，錯誤訊息會說可以重新啟用', () => {
+  const { b, ok } = setup();
+  const c = ok(b.call('upsertCategory', { category: { name: '寵物', type: '支出' } })).category;
+  const again = () => b.call('upsertCategory', { category: { name: '寵物', type: '支出' } }).error.message;
+  assert.equal(again(), '同一層已經有「寵物」');
+  ok(b.call('setCategoryActive', { id: c.id, active: false }));
+  assert.match(again(), /停用中；到「設定 → 分類管理」/);
+});

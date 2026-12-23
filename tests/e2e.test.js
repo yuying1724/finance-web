@@ -2830,6 +2830,7 @@ test('交易頁期間與篩選：從首頁或帳戶點進來不留上次的篩�
     await period('month'); await count(2);
     await page.fill('input[aria-label=搜尋]', '0050'); await count(2);
     await page.fill('input[aria-label=搜尋]', '7000'); await page.waitForSelector('.empty'); await period('all'); await count(1);
+    assert.match(await page.locator('.day-head').first().innerText(), new RegExp(`^${y0 - 1}/1/5`), '去年的日期要寫年份');
     if (process.env.FIN_SHOT) await page.screenshot({ path: process.env.FIN_SHOT + '-all.png', fullPage: true });
   });
 });
@@ -2867,5 +2868,45 @@ test('待辦：一次確認多筆（預設不勾、全選、確認後入帳）�
     await save.click(); await items(2);
     assert.equal(be.call('bootstrap').data.balances.find((x) => x.accountId === bank).qty, -12799);
     assert.equal(await page.locator('[data-testid=batch-open]').count(), 0, '只剩一筆能一起確認的就不用這個按鈕');
+  });
+});
+
+test('記帳到一半新增分類：新增後直接選上、已填的內容還在；子分類、拆帳、定期表單也可以；設定有分類管理；首頁順序', { skip }, async () => {
+  await withApp({}, async (a) => {
+    const { page } = a, be = a.s.backend, top = page.locator('.sheet').last();
+    await a.login(); await page.waitForSelector('[data-testid=networth]');
+    // 首頁：待辦、本月收支在走勢和資產配置前面，帳戶和最近交易在後面
+    const at = await page.evaluate(() => { const t = document.querySelector('#view, main, body').innerText; return ['淨資產', '待辦', '支出圖表', '淨資產走勢', '資產配置', '最近交易'].map((k) => [k, k === '待辦' ? t.indexOf('待辦') : t.lastIndexOf(k)]); });
+    const pos = Object.fromEntries(at); assert.ok(pos['支出圖表'] > 0 && pos['資產配置'] > pos['支出圖表'] && pos['最近交易'] > pos['資產配置'], JSON.stringify(at));
+    if (process.env.FIN_SHOT) await page.screenshot({ path: process.env.FIN_SHOT + '-home.png', fullPage: true });
+
+    const create = async (name) => { await top.locator('label.field:has(span.lbl:text-is("名稱（支出）")) input').fill(name); await top.locator('button:text-is("新增")').click(); };
+    const sheets = (n) => page.waitForFunction((x) => document.querySelectorAll('.sheet').length === x, n);
+    await page.click('.fab'); await page.fill('.sheet input[aria-label="金額"]', '321');
+    await page.click('[data-testid=cat-add]'); await sheets(2); await create('寵物'); await sheets(1);
+    assert.equal(await page.locator('.cat-grid button.on').getAttribute('data-cat'), '寵物', '建好直接選上');
+    await page.click('[data-testid=cat-add-sub]'); await sheets(2); await create('飼料'); await sheets(1);
+    assert.equal(await page.locator('.chips .chip.on[data-cat]').getAttribute('data-cat'), '飼料');
+    await page.click('[data-testid=cat-add]'); await sheets(2); await create('寵物');
+    await top.locator('.notice.bad:has-text("同一層已經有")').waitFor(); await top.locator('button:text-is("取消")').click(); await sheets(1);
+    assert.equal(await page.locator('.chips .chip.on[data-cat]').getAttribute('data-cat'), '飼料', '取消不影響原本選的');
+    assert.equal(await page.inputValue('.sheet input[aria-label="金額"]'), '321', '已填的金額還在');
+    if (process.env.FIN_SHOT) await page.screenshot({ path: process.env.FIN_SHOT + '-cat.png' });
+    await a.save(); await page.waitForSelector('.sheet', { state: 'detached' });
+    const cats = () => be.call('bootstrap').data.categories, id = (n) => cats().find((c) => c.name === n).id;
+    assert.ok(be.call('listTransactions', { filters: { categoryId: id('寵物') } }).data.items.some((t) => t.srcQty === 321 && t.categoryId === id('飼料')));
+
+    // 拆帳
+    await page.click('.fab'); await page.fill('.sheet input[aria-label="金額"]', '500'); await page.check('[data-testid=split-toggle]');
+    const split = page.locator('[data-testid=split-cat]').first(); await page.locator('[data-testid=split-amt]').first().fill('200');
+    await split.selectOption('__newcat__'); await sheets(2); await create('園藝'); await sheets(1);
+    assert.equal(await split.inputValue(), id('園藝')); assert.equal(await page.locator('[data-testid=split-amt]').first().inputValue(), '200');
+    await page.evaluate(() => { location.hash = '#/recurring'; }); await sheets(0);
+    // 定期表單
+    await page.click('[data-testid=add-recurring]'); const f = (l) => page.locator(`.sheet label.field:has(span.lbl:text-is("${l}"))`);
+    await f('名稱').locator('input').fill('澆水服務'); await f('分類').locator('select').selectOption('__newcat__'); await sheets(2); await create('盆栽'); await sheets(1);
+    assert.equal(await f('分類').locator('select').inputValue(), id('盆栽')); assert.equal(await f('名稱').locator('input').inputValue(), '澆水服務');
+    await page.evaluate(() => { location.hash = '#/settings'; }); await sheets(0);
+    await page.click('[data-testid=open-categories]'); await page.waitForSelector('text=盆栽');
   });
 });

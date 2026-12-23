@@ -6,6 +6,7 @@ import { money, decimalsOf, categoryInfo, catIconStyle, sortCategories } from '.
 import { openSheet, toast } from '../ui.js';
 import { refresh, write, applyTxLocal } from '../data.js';
 import { QUICK_TYPES, quickItems, openSaveQuick } from './quicktx.js';
+import { openCategoryForm } from './categories.js';
 import { installmentOf, installmentText } from './installments.js';
 
 const last = { type: '支出', acct: '', acct2: '' };
@@ -334,11 +335,15 @@ export function openTxForm({ tx = null, preset = {}, onDone, draft = null, serve
   function splitField() {
     if (editing || type !== '支出') return null;
     const box = h('div', { style: { display: f.splitOn ? '' : 'none', marginTop: '8px' }, 'data-testid': 'split-box' });
-    const cats = [];
-    sortCategories(d.categories.filter((c) => !c.parentId && c.type === '支出' && c.active)).forEach((p) => {
-      cats.push({ id: p.id, label: p.name });
-      sortCategories(d.categories.filter((c) => c.parentId === p.id && c.active)).forEach((k) => cats.push({ id: k.id, label: `${p.name} › ${k.name}` }));
-    });
+    /** 每次畫的時候才讀：中途新增的分類、背景更新後的分類都選得到 */
+    const catOptions = () => {
+      const all = state.data.categories, cats = [];
+      sortCategories(all.filter((c) => !c.parentId && c.type === '支出' && c.active)).forEach((p) => {
+        cats.push({ id: p.id, label: p.name });
+        sortCategories(all.filter((c) => c.parentId === p.id && c.active)).forEach((k) => cats.push({ id: k.id, label: `${p.name} › ${k.name}` }));
+      });
+      return cats;
+    };
     const advs = d.accounts.filter((a) => a.type === '應收' && a.active && a.defaultSymbol === f.sym).map((a) => ({ id: 'adv:' + a.id, label: `幫別人代墊 → ${a.name}` }));
     // 新增代墊帳戶：沒有任何應收帳戶時就叫「幫別人代墊」（第一次存會自動建立，名稱預設「代墊款」可以改）
     advs.push({ id: 'adv:__new__', label: advs.length ? '幫別人代墊 → 新增一個代墊帳戶' : '幫別人代墊' });
@@ -357,10 +362,13 @@ export function openTxForm({ tx = null, preset = {}, onDone, draft = null, serve
       summary.style.color = total && left !== 0 ? 'var(--bad)' : '';
     };
     const paintLines = () => {
+      const cats = catOptions();
       mount(box, f.splits.map((ln, i) => {
-        const sel = h('select', { 'aria-label': `第 ${i + 1} 行分類`, 'data-testid': 'split-cat', onchange: (e) => { const was = String(ln.cat).startsWith('adv:'); ln.cat = e.target.value; if (was !== ln.cat.startsWith('adv:')) paintLines(); else paintSummary(); } },
+        const sel = h('select', { 'aria-label': `第 ${i + 1} 行分類`, 'data-testid': 'split-cat', onchange: (e) => {
+          if (e.target.value === '__newcat__') { e.target.value = ln.cat; openCategoryForm({ type: '支出', onDone: (c) => { if (c) ln.cat = c.id; paintLines(); } }); return; }
+          const was = String(ln.cat).startsWith('adv:'); ln.cat = e.target.value; if (was !== ln.cat.startsWith('adv:')) paintLines(); else paintSummary(); } },
           [h('option', { value: '' }, '選分類')].concat(cats.map((c) => h('option', { value: c.id, selected: c.id === ln.cat }, c.label)),
-            advs.length ? [h('optgroup', { label: '不是自己的消費' }, advs.map((c) => h('option', { value: c.id, selected: c.id === ln.cat }, c.label)))] : []));
+            advs.length ? [h('optgroup', { label: '不是自己的消費' }, advs.map((c) => h('option', { value: c.id, selected: c.id === ln.cat }, c.label)))] : [], h('option', { value: '__newcat__' }, '＋ 新增分類…')));
         const amt = h('input', { type: 'text', inputmode: 'decimal', value: ln.amt, placeholder: '金額', 'aria-label': `第 ${i + 1} 行金額`, 'data-testid': 'split-amt', style: { maxWidth: '110px' }, oninput: (e) => { ln.amt = e.target.value; paintSummary(); } });
         const rest = h('button', { type: 'button', class: 'chip chip-sm', title: '填入還沒分配的金額', 'data-testid': 'split-rest', onclick: () => {
           const total = units(f.amount), others = f.splits.reduce((sum, x, j) => sum + (j === i ? 0 : units(x.amt)), 0);
@@ -505,17 +513,21 @@ export function openTxForm({ tx = null, preset = {}, onDone, draft = null, serve
 
   function categoryField(catType) {
     const box = h('div');
+    const addCat = (parentId) => openCategoryForm({ type: catType, parentId, onDone: (c) => { if (c) f.categoryId = c.id; paint(); } });
     const paint = () => {
-      const sel = f.categoryId ? d.categories.find((c) => c.id === f.categoryId) : null;
+      const all = state.data.categories; // 每次都讀最新的：中途新增的分類也要選得到
+      const sel = f.categoryId ? all.find((c) => c.id === f.categoryId) : null;
       const selParent = sel ? (sel.parentId || sel.id) : '';
-      const parents = sortCategories(d.categories.filter((c) => !c.parentId && c.type === catType && (c.active || c.id === selParent)));
-      const kids = selParent ? sortCategories(d.categories.filter((c) => c.parentId === selParent && (c.active || c.id === f.categoryId))) : [];
+      const parents = sortCategories(all.filter((c) => !c.parentId && c.type === catType && (c.active || c.id === selParent)));
+      const kids = selParent ? sortCategories(all.filter((c) => c.parentId === selParent && (c.active || c.id === f.categoryId))) : [];
       mount(box,
         h('div', { class: 'cat-grid' }, parents.map((p) => h('button', { type: 'button', class: p.id === selParent ? 'on' : '', 'data-cat': p.name, onclick: () => { f.categoryId = p.id; paint(); } },
-          h('span', { class: 'e cat-ico', style: catIconStyle(p.color) }, icon(p.icon || 'dots')), h('span', null, p.name)))),
-        kids.length ? h('div', { class: 'chips', style: { marginTop: '10px' } },
-          h('button', { type: 'button', class: 'chip' + (f.categoryId === selParent ? ' on' : ''), onclick: () => { f.categoryId = selParent; paint(); } }, '不細分'),
-          kids.map((k) => h('button', { type: 'button', class: 'chip' + (k.id === f.categoryId ? ' on' : ''), 'data-cat': k.name, onclick: () => { f.categoryId = k.id; paint(); } }, k.name))) : null);
+          h('span', { class: 'e cat-ico', style: catIconStyle(p.color) }, icon(p.icon || 'dots')), h('span', null, p.name))),
+          h('button', { type: 'button', 'data-testid': 'cat-add', onclick: () => addCat('') }, h('span', { class: 'e cat-ico', style: catIconStyle('') }, icon('plus')), h('span', null, '新增分類'))),
+        selParent ? h('div', { class: 'chips', style: { marginTop: '10px' } },
+          kids.length ? h('button', { type: 'button', class: 'chip' + (f.categoryId === selParent ? ' on' : ''), onclick: () => { f.categoryId = selParent; paint(); } }, '不細分') : null,
+          kids.map((k) => h('button', { type: 'button', class: 'chip' + (k.id === f.categoryId ? ' on' : ''), 'data-cat': k.name, onclick: () => { f.categoryId = k.id; paint(); } }, k.name)),
+          h('button', { type: 'button', class: 'chip', 'data-testid': 'cat-add-sub', onclick: () => addCat(selParent) }, icon('plus'), '子分類')) : null);
     };
     paint();
     return field('cat', '分類', box);

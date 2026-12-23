@@ -4,6 +4,7 @@ import { state, instrumentBySymbol, accountById, balanceOf } from '../store.js';
 import { isTrustAccount, monthlyBuy } from '../trustcalc.js';
 import * as api from '../api.js';
 import { money, dateLabel, categoryInfo, sortCategories } from '../fmt.js';
+import { openCategoryForm } from './categories.js';
 import { openSheet, toast, errorText, withBusy, confirmDialog } from '../ui.js';
 import { write, mergeRow, refreshInBackground, patchRow } from '../data.js';
 
@@ -771,10 +772,15 @@ export function openRecurringForm({ recurring = null, onDone } = {}) {
   function categorySel() {
     const wantType = f.type === '收入' ? '收入' : '支出';
     // 父分類在前、子分類跟在自己的父分類後面，「其他」一律最後
-    const parents = sortCategories(d.categories.filter((c) => c.type === wantType && !c.parentId));
-    const cats = [].concat(...parents.map((p) => [p].concat(sortCategories(d.categories.filter((c) => c.parentId === p.id)))));
-    return h('select', { onchange: (e) => { f.categoryId = e.target.value; } },
-      [h('option', { value: '' }, '請選擇')].concat(cats.map((c) => h('option', { value: c.id, selected: c.id === f.categoryId }, categoryInfo(c.id).name))));
+    const all = state.data.categories; // 每次都讀最新的：中途新增的分類也要選得到
+    const parents = sortCategories(all.filter((c) => c.type === wantType && !c.parentId));
+    const cats = [].concat(...parents.map((p) => [p].concat(sortCategories(all.filter((c) => c.parentId === p.id)))));
+    return h('select', { onchange: (e) => {
+      if (e.target.value !== '__newcat__') { f.categoryId = e.target.value; return; }
+      e.target.value = f.categoryId || '';
+      openCategoryForm({ type: wantType, onDone: (c) => { if (c) f.categoryId = c.id; draw(); } });
+    } },
+      [h('option', { value: '' }, '請選擇')].concat(cats.map((c) => h('option', { value: c.id, selected: c.id === f.categoryId }, categoryInfo(c.id).name)), h('option', { value: '__newcat__' }, '＋ 新增分類…')));
   }
 
   function draw() {

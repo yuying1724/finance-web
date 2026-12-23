@@ -43,6 +43,7 @@ export function renderSettings(root) {
       h('div', { class: 'card' }, h('h2', null, '資料'),
         h('div', { class: 'row-flex wrap' },
           d.sheetUrl ? h('a', { class: 'btn btn-sm', href: d.sheetUrl, target: '_blank', rel: 'noopener noreferrer' }, icon('external'), '開啟試算表') : null,
+          h('a', { class: 'btn btn-sm', 'data-testid': 'open-categories', href: '#/accounts/categories' }, icon('list'), '分類管理'),
           h('button', { class: 'btn btn-sm', 'data-testid': 'open-merchants', onclick: openMerchants }, icon('receipt'), '商家管理'),
           h('button', { class: 'btn btn-sm', 'data-testid': 'open-quick', onclick: openQuickManager }, icon('stars'), '常用交易')),
         backupBlock(),

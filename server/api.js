@@ -1783,8 +1783,8 @@ var FinApi = (function () {
           if (existing && c.categoryRows.some(function (x) { return x.parentId === existing.id; })) errors.push({ field: 'parentId', message: '這個分類底下還有子分類，不能再放到別的分類底下' });
         }
         if (name && !errors.length) {
-          var dup = c.categoryRows.some(function (x) { return x.id !== (existing ? existing.id : '') && x.type === type && x.parentId === parentId && x.name === name; });
-          if (dup) errors.push({ field: 'name', message: '同一層已經有「' + name + '」' });
+          var dup = c.categoryRows.filter(function (x) { return x.id !== (existing ? existing.id : '') && x.type === type && x.parentId === parentId && x.name === name; })[0];
+          if (dup) errors.push({ field: 'name', message: '同一層已經有「' + name + '」' + (dup.active ? '' : '，只是停用中；到「設定 → 分類管理」點它按「重新啟用」就可以用') });
         }
         var sort = g.sort === undefined || g.sort === null || g.sort === '' ? null : Number(g.sort);
         if (sort !== null && !isFinite(sort)) errors.push({ field: 'sort', message: '排序必須是數字' });

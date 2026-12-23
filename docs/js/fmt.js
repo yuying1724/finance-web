@@ -57,7 +57,7 @@ export function dateLabel(d, today) {
   const base = `${p.m}/${p.d}（${WEEK[FinDates.weekday(d)]}）`;
   if (today && d === today) return '今天 ' + base;
   if (today && d === FinDates.addDays(today, -1)) return '昨天 ' + base;
-  return base;
+  return today && d.slice(0, 4) !== today.slice(0, 4) ? `${p.y}/${base}` : base; // 不是今年的要寫年份，看整年、全部期間才分得出來
 }
 export function monthLabel(ym) { return `${ym.slice(0, 4)} 年 ${Number(ym.slice(5, 7))} 月`; }
 
