@@ -152,7 +152,7 @@ var FinSchema = (function () {
     ENUMS: ENUMS, ENABLED_TX_TYPES: ENABLED_TX_TYPES, LIABILITY_TYPES: LIABILITY_TYPES, TABLES: TABLES,
     OPTION_LISTS: OPTION_LISTS, OPTIONS_SHEET: OPTIONS_SHEET, SHEET_ORDER: SHEET_ORDER, headers: headers, colOf: colOf,
     DB_VERSION: 1,
-    APP_VERSION: '0.9.104',
+    APP_VERSION: '0.9.105',
   };
   return api;
 })();
@@ -896,11 +896,35 @@ var FinLedger = (function () {
     return { side: diff > 0 ? 'dst' : 'src', qty: FinMoney.fromUnits(Math.abs(diff), decimals) };
   }
 
+  /** 搜尋的關鍵字是不是金額：1280、1,280、NT$1,280、-1280 元 → 1280；代號（0050）這種 0 開頭的不當金額；不是就回 null */
+  function searchAmount(q) {
+    var m = /^[-+]?\s*(?:nt\$|us\$|\$)?\s*([\d,]+(?:\.\d+)?)\s*元?$/.exec(q);
+    if (!m || /^0\d/.test(m[1])) return null;
+    var n = Number(m[1].replace(/,/g, ''));
+    return n > 0 ? n : null;
+  }
+  function near(a, b) { return a !== null && a !== undefined && a !== '' && Math.abs(Number(a) - b) < 1e-6; }
+
   /** 交易清單篩選 + 排序（日期新到舊，同日依 ID 新到舊） */
   function filterTransactions(txs, f, lookups) {
     f = f || {}; lookups = lookups || {};
     var accounts = lookups.accounts || {}, categories = lookups.categories || {};
-    var q = f.q ? String(f.q).trim().toLowerCase() : '';
+    var instruments = lookups.instruments || {};
+    var q = f.q ? String(f.q).normalize('NFKC').trim().toLowerCase() : ''; // 全形數字、英文也找得到
+    var amount = q ? searchAmount(q) : null, groupSum = {};
+    // 拆帳、混合付款、貸款還款：清單或存摺上看到的是整組的總額，搜總額要找得到
+    if (amount !== null) txs.forEach(function (t) {
+      if (!t.groupId || !t.srcSymbol || (t.type !== '支出' && t.type !== '轉帳')) return;
+      var k = [t.groupId, t.status, t.date, t.srcSymbol].join('|');
+      groupSum[k] = (groupSum[k] || 0) + (Number(t.srcQty) || 0);
+    });
+    function isCash(sym) { return !instruments[sym] || instruments[sym].type === '法幣'; }
+    function hasAmount(t) {
+      return (isCash(t.srcSymbol) && near(t.srcQty, amount)) || (isCash(t.dstSymbol) && near(t.dstQty, amount)) || near(t.amount, amount) || near(t.fxQty, amount)
+        || (!!t.groupId && (t.type === '支出' || t.type === '轉帳') && near(groupSum[[t.groupId, t.status, t.date, t.srcSymbol].join('|')], amount));
+    }
+    /** 投資標的的代號與名稱（現金的幣別不算，不然搜 TWD 會全部都是） */
+    function symText(sym) { return sym && instruments[sym] && instruments[sym].type !== '法幣' ? sym + ' ' + (instruments[sym].name || '') : ''; }
     var out = txs.filter(function (t) {
       if (f.status ? t.status !== f.status : false) return false;
       if (!f.status && !f.includeVoid && t.status !== '有效' && t.status !== '待確認') return false;
@@ -917,9 +941,10 @@ var FinLedger = (function () {
         if (t.categoryId !== f.categoryId && !(cat && cat.parentId === f.categoryId)) return false;
       }
       if (q) {
-        var hay = [t.note, t.id, t.merchant, t.tags, (categories[t.categoryId] || {}).name,
-          (accounts[t.srcAccount] || {}).name, (accounts[t.dstAccount] || {}).name].join(' ').toLowerCase();
-        if (hay.indexOf(q) < 0) return false;
+        var hay = [t.note, amount === null ? t.id : '' /* 搜金額時不比對編號，T001280 不是 1280 元 */, t.merchant, t.tags, (categories[t.categoryId] || {}).name,
+          (accounts[t.srcAccount] || {}).name, (accounts[t.dstAccount] || {}).name,
+          symText(t.srcSymbol), symText(t.dstSymbol), t.relatedSymbol !== t.srcSymbol && t.relatedSymbol !== t.dstSymbol ? symText(t.relatedSymbol) : ''].join(' ').normalize('NFKC').toLowerCase();
+        if (hay.indexOf(q) < 0 && !(amount !== null && hasAmount(t))) return false;
       }
       return true;
     });
@@ -1752,11 +1777,11 @@ var FinReport = (function () {
    */
   function tally(txs, lookups) {
     var instruments = lookups.instruments || {}, bySym = {}, byCat = {};
-    var n = { income: 0, spent: 0, refund: 0, rebate: 0, transfer: 0, other: 0, excluded: 0 };
+    var n = { income: 0, spent: 0, refund: 0, rebate: 0, transfer: 0, other: 0, excluded: 0 }, others = [];
     txs.forEach(function (t) {
       if (t.status !== '有效') { n.excluded++; return; }
       var x = FinFlow.classify(t, lookups);
-      if (!x) { n.other++; return; }
+      if (!x) { n.other++; others.push(t); return; }
       var dec = instruments[x.symbol] ? instruments[x.symbol].decimals : 8, units;
       try { units = FinMoney.toUnits(x.qty, dec); } catch (e) { n.excluded++; return; }
       n[x.kind]++;
@@ -1768,7 +1793,65 @@ var FinReport = (function () {
       var c = byCat[key] || (byCat[key] = { type: type, categoryId: x.categoryId, units: {} });
       c.units[x.symbol] = (c.units[x.symbol] || 0) + (x.income || x.expense) * units;
     });
-    return { bySym: bySym, byCat: byCat, counts: n };
+    return { bySym: bySym, byCat: byCat, counts: n, others: others };
+  }
+
+  function baseFirst(base) { return function (a, b) { return a === base ? -1 : b === base ? 1 : a < b ? -1 : a > b ? 1 : 0; }; }
+
+  /**
+   * 不算收支的交易（tally 的 others）各多少，給篩選合計用；各幣別分開、不換算。
+   *  dividend：net 實收、gross 稅前、fee、tax；noGross＝沒填稅前的筆數；shares＝配股（股數）
+   *  buy／sell：cash＝實際付出／收到的錢（已含手續費和稅）；costs＝手續費、稅，幣別是標的的計價幣別（可能跟 cash 不同，例如台幣買美股）
+   *  fx：每一組幣別 換出 out → 換入 in；adjust：調多 up、調少 down（也可能是股票或加密貨幣）；share：拆股、併股的股數
+   * 金額壞掉的不計入，回傳在 bad
+   */
+  function nonFlow(txs, lookups) {
+    var ins = lookups.instruments || {}, order = baseFirst(lookups.base || 'TWD'), bad = 0;
+    var groups = {}, count = {};
+    function dec(sym) { return ins[sym] ? ins[sym].decimals : 8; }
+    function add(name, ops, extra) {
+      var us;
+      try { us = ops.map(function (o) { return FinMoney.toUnits(o[2], dec(o[1])); }); } catch (e) { bad++; return; }
+      count[name] = (count[name] || 0) + 1;
+      ops.forEach(function (o, i) {
+        var g = groups[o[3] || name] || (groups[o[3] || name] = {}), r = g[o[4] || o[1]] || (g[o[4] || o[1]] = {});
+        r[o[0]] = { sym: o[1], units: (r[o[0]] ? r[o[0]].units : 0) + us[i] };
+      });
+      if (extra) count[extra] = (count[extra] || 0) + 1;
+    }
+    function costs(t, sym) { return ['fee', 'tax'].filter(function (k) { return Number(t[k]) > 0; }).map(function (k) { return [k, sym, t[k]]; }); }
+    txs.forEach(function (t) {
+      var up = !!t.dstAccount, side = up ? 'dst' : 'src';
+      if (t.type === '股息') {
+        if (ins[t.dstSymbol] && ins[t.dstSymbol].type !== '法幣') { add('dividend', [['up', t.dstSymbol, t.dstQty, 'dividendShares']]); return; }
+        var g = Number(t.amount) > 0;
+        add('dividend', [['net', t.dstSymbol, t.dstQty]].concat(g ? [['gross', t.dstSymbol, t.amount]] : [], costs(t, t.dstSymbol)), g ? '' : 'noGross');
+      } else if (t.type === '買入' || t.type === '賣出') {
+        var buy = t.type === '買入', name = buy ? 'buy' : 'sell', cash = buy ? 'src' : 'dst', inst = ins[t[(buy ? 'dst' : 'src') + 'Symbol']];
+        add(name, [['cash', t[cash + 'Symbol'], t[cash + 'Qty']]].concat(costs(t, (inst && inst.quote) || lookups.base || 'TWD').map(function (o) { return o.concat(name + 'Costs'); })));
+      } else if (t.type === '換匯') {
+        var key = t.srcSymbol + '>' + t.dstSymbol;
+        add('fx', [['out', t.srcSymbol, t.srcQty, 'fx', key], ['in', t.dstSymbol, t.dstQty, 'fx', key]]);
+      } else if (t.type === '調整' || t.type === '股數調整') add(t.type === '調整' ? 'adjust' : 'share', [[up ? 'up' : 'down', t[side + 'Symbol'], t[side + 'Qty']]]);
+    });
+    function list(name, fields) {
+      var g = groups[name] || {};
+      return Object.keys(g).sort(order).map(function (k) {
+        var o = { symbol: k };
+        fields.forEach(function (f) { o[f] = g[k][f] ? FinMoney.fromUnits(g[k][f].units, dec(g[k][f].sym)) : 0; });
+        if (fields.indexOf('up') >= 0) o.net = FinMoney.fromUnits((g[k].up ? g[k].up.units : 0) - (g[k].down ? g[k].down.units : 0), dec(k));
+        return o;
+      });
+    }
+    var trade = function (name) { return { count: count[name] || 0, cash: list(name, ['cash']), costs: list(name + 'Costs', ['fee', 'tax']) }; };
+    return {
+      bad: bad,
+      dividend: { count: count.dividend || 0, noGross: count.noGross || 0, cash: list('dividend', ['net', 'gross', 'fee', 'tax']), shares: list('dividendShares', ['up']) },
+      buy: trade('buy'), sell: trade('sell'),
+      fx: { count: count.fx || 0, pairs: list('fx', ['out', 'in']).map(function (x) { var p = x.symbol.split('>'); return { from: p[0], to: p[1], out: x.out, in: x['in'] }; }) },
+      adjust: { count: count.adjust || 0, items: list('adjust', ['up', 'down']) },
+      share: { count: count.share || 0, items: list('share', ['up', 'down']) },
+    };
   }
 
   /** 一個月的收入、支出（已扣退款與回饋）、結餘，換算成基準幣別。ctx：{ instruments, prices, base, categories, accounts } */
@@ -1802,12 +1885,12 @@ var FinReport = (function () {
     };
   }
 
-  /** 交易清單篩選結果的合計（txs＝已經篩選好的全部交易，不是只有畫面上那一頁）。各幣別分開、不換算；轉帳另外列 */
+  /** 交易清單篩選結果的合計（txs＝已經篩選好的全部交易，不是只有畫面上那一頁）。各幣別分開、不換算；轉帳和不算收支的（extra）另外列 */
   function listTotals(txs, lookups) {
-    var base = lookups.base || 'TWD', sum = tally(txs, lookups), n = sum.counts;
+    var base = lookups.base || 'TWD', sum = tally(txs, lookups), n = sum.counts, extra = nonFlow(sum.others, lookups);
     return {
-      count: txs.length, incomeCount: n.income, expenseCount: n.spent, offsetCount: n.refund + n.rebate, transferCount: n.transfer, other: n.other, excluded: n.excluded,
-      currencies: Object.keys(sum.bySym).sort(function (a, b) { return a === base ? -1 : b === base ? 1 : a < b ? -1 : a > b ? 1 : 0; }).map(function (sym) {
+      count: txs.length, incomeCount: n.income, expenseCount: n.spent, offsetCount: n.refund + n.rebate, transferCount: n.transfer, other: n.other - extra.bad, excluded: n.excluded + extra.bad, extra: extra,
+      currencies: Object.keys(sum.bySym).sort(baseFirst(base)).map(function (sym) {
         var r = sum.bySym[sym], q = function (u) { return FinMoney.fromUnits(u, r.dec); };
         return { symbol: sym, income: q(r.income), expense: q(r.spent - r.offset), offset: q(r.offset), net: q(r.income - r.spent + r.offset), transfer: q(r.transfer) };
       }),
@@ -4408,7 +4491,7 @@ var FinApi = (function () {
         categoryId: str(f.categoryId), q: str(f.q).slice(0, 60), status: str(f.status), includeVoid: !!f.includeVoid,
         tag: str(f.tag).slice(0, 20), merchant: str(f.merchant).slice(0, 40), groupId: str(f.groupId).slice(0, 20),
       };
-      var all = FinLedger.filterTransactions(c.txRows, filters, { accounts: c.accounts, categories: c.categories });
+      var all = FinLedger.filterTransactions(c.txRows, filters, { accounts: c.accounts, categories: c.categories, instruments: c.instruments });
       var limit = Math.min(MAX_PAGE, Math.max(1, Number(p.limit) || 50));
       var offset = Math.max(0, Number(p.offset) || 0);
       var out = { items: all.slice(offset, offset + limit).map(pub), total: all.length };

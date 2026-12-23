@@ -59,11 +59,35 @@ var FinLedger = (function () {
     return { side: diff > 0 ? 'dst' : 'src', qty: FinMoney.fromUnits(Math.abs(diff), decimals) };
   }
 
+  /** 搜尋的關鍵字是不是金額：1280、1,280、NT$1,280、-1280 元 → 1280；代號（0050）這種 0 開頭的不當金額；不是就回 null */
+  function searchAmount(q) {
+    var m = /^[-+]?\s*(?:nt\$|us\$|\$)?\s*([\d,]+(?:\.\d+)?)\s*元?$/.exec(q);
+    if (!m || /^0\d/.test(m[1])) return null;
+    var n = Number(m[1].replace(/,/g, ''));
+    return n > 0 ? n : null;
+  }
+  function near(a, b) { return a !== null && a !== undefined && a !== '' && Math.abs(Number(a) - b) < 1e-6; }
+
   /** 交易清單篩選 + 排序（日期新到舊，同日依 ID 新到舊） */
   function filterTransactions(txs, f, lookups) {
     f = f || {}; lookups = lookups || {};
     var accounts = lookups.accounts || {}, categories = lookups.categories || {};
-    var q = f.q ? String(f.q).trim().toLowerCase() : '';
+    var instruments = lookups.instruments || {};
+    var q = f.q ? String(f.q).normalize('NFKC').trim().toLowerCase() : ''; // 全形數字、英文也找得到
+    var amount = q ? searchAmount(q) : null, groupSum = {};
+    // 拆帳、混合付款、貸款還款：清單或存摺上看到的是整組的總額，搜總額要找得到
+    if (amount !== null) txs.forEach(function (t) {
+      if (!t.groupId || !t.srcSymbol || (t.type !== '支出' && t.type !== '轉帳')) return;
+      var k = [t.groupId, t.status, t.date, t.srcSymbol].join('|');
+      groupSum[k] = (groupSum[k] || 0) + (Number(t.srcQty) || 0);
+    });
+    function isCash(sym) { return !instruments[sym] || instruments[sym].type === '法幣'; }
+    function hasAmount(t) {
+      return (isCash(t.srcSymbol) && near(t.srcQty, amount)) || (isCash(t.dstSymbol) && near(t.dstQty, amount)) || near(t.amount, amount) || near(t.fxQty, amount)
+        || (!!t.groupId && (t.type === '支出' || t.type === '轉帳') && near(groupSum[[t.groupId, t.status, t.date, t.srcSymbol].join('|')], amount));
+    }
+    /** 投資標的的代號與名稱（現金的幣別不算，不然搜 TWD 會全部都是） */
+    function symText(sym) { return sym && instruments[sym] && instruments[sym].type !== '法幣' ? sym + ' ' + (instruments[sym].name || '') : ''; }
     var out = txs.filter(function (t) {
       if (f.status ? t.status !== f.status : false) return false;
       if (!f.status && !f.includeVoid && t.status !== '有效' && t.status !== '待確認') return false;
@@ -80,9 +104,10 @@ var FinLedger = (function () {
         if (t.categoryId !== f.categoryId && !(cat && cat.parentId === f.categoryId)) return false;
       }
       if (q) {
-        var hay = [t.note, t.id, t.merchant, t.tags, (categories[t.categoryId] || {}).name,
-          (accounts[t.srcAccount] || {}).name, (accounts[t.dstAccount] || {}).name].join(' ').toLowerCase();
-        if (hay.indexOf(q) < 0) return false;
+        var hay = [t.note, amount === null ? t.id : '' /* 搜金額時不比對編號，T001280 不是 1280 元 */, t.merchant, t.tags, (categories[t.categoryId] || {}).name,
+          (accounts[t.srcAccount] || {}).name, (accounts[t.dstAccount] || {}).name,
+          symText(t.srcSymbol), symText(t.dstSymbol), t.relatedSymbol !== t.srcSymbol && t.relatedSymbol !== t.dstSymbol ? symText(t.relatedSymbol) : ''].join(' ').normalize('NFKC').toLowerCase();
+        if (hay.indexOf(q) < 0 && !(amount !== null && hasAmount(t))) return false;
       }
       return true;
     });

@@ -63,7 +63,7 @@ export function renderHome(root) {
     h('div', { class: 'card-title' }, h('h2', null, monthLabel(m.ym)),
       h('div', { class: 'row-flex', style: { gap: '12px' } },
         h('button', { class: 'link-btn', type: 'button', 'data-testid': 'open-spending', onclick: () => openSpending() }, '支出圖表'),
-        h('a', { class: 'link-btn', href: '#/tx' }, '看明細'))),
+        h('a', { class: 'link-btn', href: '#/tx?all=1' }, '看明細'))),
     h('div', { class: 'stats' },
       stat('收入', money(m.income, base, { whole: true }), 'pos'),
       stat('支出', money(m.expense, base, { whole: true })),
@@ -84,7 +84,7 @@ export function renderHome(root) {
   }
 
   if (d.recent.length) {
-    const card = h('div', { class: 'card' }, h('div', { class: 'card-title' }, h('h2', null, '最近交易'), h('a', { class: 'link-btn', href: '#/tx' }, '全部')));
+    const card = h('div', { class: 'card' }, h('div', { class: 'card-title' }, h('h2', null, '最近交易'), h('a', { class: 'link-btn', href: '#/tx?all=1' }, '全部')));
     for (const g of groupRows(d.recent)) {
       card.appendChild(h('div', { class: 'day-head' }, h('span', null, g.label)));
       card.appendChild(h('ul', { class: 'list' }, g.items.map((t) => h('li', null, txRow(t)))));

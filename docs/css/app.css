@@ -357,6 +357,14 @@ a.item { color: inherit; text-decoration: none; }
 .ft-cur { padding: 6px 0; }
 .ft-cur + .ft-cur { border-top: 1px dashed var(--line); }
 .ft .stat { min-width: 0; }
+.ft-extra { padding: 6px 0; }
+.ft-cur + .ft-extra { border-top: 1px dashed var(--line); }
+.ft-x { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
+.ft-x-k { flex: none; }
+.ft-x-v { text-align: right; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.two-dates { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.two-dates input { flex: 1; min-width: 0; }
+.month-nav { margin-top: 6px; }
 .ft .stat .v { overflow-wrap: anywhere; }
 /* 首頁月份卡片：投資收益（股息＋已實現損益） */
 .iv-line { display: block; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); color: var(--text); text-decoration: none; }

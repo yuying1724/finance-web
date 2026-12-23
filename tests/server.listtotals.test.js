@@ -76,3 +76,50 @@ test('篩選合計：分類或上層分類名稱有「回饋」的收入，存�
   assert.deepEqual(r.currencies, [{ symbol: 'TWD', income: 1000, expense: 30, offset: 50, net: 970, transfer: 0 }]);
   assert.deepEqual([r.count, r.offsetCount, r.excluded], [6, 2, 2]);
 });
+
+test('篩選合計「不算收支」：股息、買賣、換匯、調整、配股與拆股各列各的，不進收入／支出／淨額', () => {
+  const m = masters();
+  m.instruments.VOO = { symbol: 'VOO', name: 'VOO', type: 'ETF', quote: 'USD', decimals: 5, active: true };
+  const div = (o) => tx(Object.assign({ type: '股息', dstAccount: 'A001', dstSymbol: 'TWD', relatedSymbol: '0050' }, o));
+  const buy = (o) => tx(Object.assign({ type: '買入', srcAccount: 'A001', srcSymbol: 'TWD', dstAccount: 'A005', dstSymbol: '0050', dstQty: 10 }, o));
+  const r = FinReport.listTotals([
+    div({ dstQty: 1000, amount: 1010, fee: 10, tax: 0 }), div({ dstQty: 500 }), div({ dstSymbol: 'USD', dstQty: 7, amount: 10, tax: 3 }), div({ dstSymbol: '0050', dstQty: 12 }),
+    div({ dstQty: 999, status: '待確認' }), div({ dstQty: null }),
+    buy({ srcQty: 1002, amount: 1000, fee: 2 }), buy({ srcQty: 32100, amount: 1000, fee: 1.5, dstSymbol: 'VOO' }),
+    tx({ type: '賣出', srcAccount: 'A005', srcSymbol: '0050', srcQty: 5, dstAccount: 'A001', dstSymbol: 'TWD', dstQty: 597, amount: 600, fee: 1, tax: 2 }),
+    tx({ type: '換匯', srcAccount: 'A001', srcSymbol: 'TWD', srcQty: 3200, dstAccount: 'A004', dstSymbol: 'USD', dstQty: 100.1 }),
+    tx({ type: '換匯', srcAccount: 'A001', srcSymbol: 'TWD', srcQty: 3200, dstAccount: 'A004', dstSymbol: 'USD', dstQty: 0.2 }),
+    tx({ type: '調整', dstAccount: 'A001', dstSymbol: 'TWD', dstQty: 50 }), tx({ type: '調整', srcAccount: 'A001', srcSymbol: 'TWD', srcQty: 120 }),
+    tx({ type: '股數調整', dstAccount: 'A005', dstSymbol: '0050', dstQty: 30 }),
+  ], m);
+  assert.deepEqual(r.currencies, [], '沒有收支就沒有收入／支出／淨額');
+  assert.deepEqual([r.count, r.other, r.excluded], [14, 12, 2], '待確認和金額壞掉的只算筆數');
+  const x = r.extra;
+  assert.deepEqual(x.dividend, { count: 4, noGross: 1, cash: [{ symbol: 'TWD', net: 1500, gross: 1010, fee: 10, tax: 0 }, { symbol: 'USD', net: 7, gross: 10, fee: 0, tax: 3 }], shares: [{ symbol: '0050', up: 12, net: 12 }] });
+  assert.deepEqual(x.buy, { count: 2, cash: [{ symbol: 'TWD', cash: 33102 }], costs: [{ symbol: 'TWD', fee: 2, tax: 0 }, { symbol: 'USD', fee: 1.5, tax: 0 }] }, '台幣買美股：實付是台幣、手續費是美元');
+  assert.deepEqual(x.sell, { count: 1, cash: [{ symbol: 'TWD', cash: 597 }], costs: [{ symbol: 'TWD', fee: 1, tax: 2 }] });
+  assert.deepEqual(x.fx, { count: 2, pairs: [{ from: 'TWD', to: 'USD', out: 6400, in: 100.3 }] }, '沒有浮點誤差');
+  assert.deepEqual(x.adjust, { count: 2, items: [{ symbol: 'TWD', up: 50, down: 120, net: -70 }] });
+  assert.deepEqual(x.share, { count: 1, items: [{ symbol: '0050', up: 30, down: 0, net: 30 }] });
+});
+
+test('搜尋：標的代號與名稱、金額（含千分位、全形、拆帳總額）；0050 不會當成金額 50', () => {
+  const m = masters();
+  const FinLedger = require('../core/ledger.js');
+  const sp = (srcQty, o) => tx(Object.assign({ type: '支出', srcAccount: 'A001', srcSymbol: 'TWD', srcQty }, o));
+  const list = [
+    tx({ id: 'buy', type: '買入', srcAccount: 'A001', srcSymbol: 'TWD', srcQty: 1002, amount: 1000, dstAccount: 'A005', dstSymbol: '0050', dstQty: 77 }),
+    tx({ id: 'div', type: '股息', dstAccount: 'A001', dstSymbol: 'TWD', dstQty: 490, amount: 500, relatedSymbol: '0050' }),
+    sp(50, { id: 'fifty' }), sp(1280, { id: 'a1280' }), sp(12800, { id: 'a12800' }), sp(300, { id: 'fx', fxSymbol: 'JPY', fxQty: 1400 }),
+    sp(1000.5, { id: 'g1', groupId: 'g1' }), sp(499.5, { id: 'g2', groupId: 'g1' }), sp(499.5, { id: 'g3', groupId: 'g1', status: '作廢' }),
+  ];
+  const find = (q) => FinLedger.filterTransactions(list, { q }, m).map((t) => t.id).sort();
+  assert.deepEqual(find('0050'), ['buy', 'div']);
+  assert.deepEqual(find('台灣50'), ['buy', 'div']);
+  assert.deepEqual(find('1280'), ['a1280'], '金額要一樣才算，不會帶出 12800');
+  for (const q of ['1,280', 'NT$1,280', '-1280', '１２８０', '1280元']) assert.deepEqual(find(q), ['a1280'], q);
+  assert.deepEqual(find('500'), ['div'], '稅前金額也找得到'); assert.deepEqual(find('490'), ['div']);
+  assert.deepEqual(find('1500'), ['g1', 'g2'], '拆帳搜總額，整組都列出來（作廢的不算）');
+  assert.deepEqual(find('1400'), ['fx'], '原幣金額');
+  assert.deepEqual(find('77'), [], '股數不是金額'); assert.deepEqual(find('twd'), [], '幣別不算標的');
+});

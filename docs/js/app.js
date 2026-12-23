@@ -51,9 +51,10 @@ function updateBadges() {
   });
 }
 
-function renderView() {
+/** entered：剛點連結或分頁進來（不是資料更新後的重畫），網址上的條件只在這時候套用一次 */
+function renderView(entered = false) {
   if (!viewRoot || !state.data) return;
-  const r = parseRoute();
+  const r = Object.assign(parseRoute(), { entered });
   const tab = TABS.find((t) => t.id === r.tab);
   document.querySelectorAll('[data-tab]').forEach((el) => el.classList.toggle('active', el.dataset.tab === r.tab));
   try {
@@ -83,7 +84,7 @@ function showShell() {
     h('button', { class: 'fab', 'aria-label': '記一筆', onclick: () => openTxForm({ onDone: refresh }) }, icon('plus')));
   mount(app, shell);
   updateSyncPill();
-  renderView();
+  renderView(true);
 }
 
 // 同步狀態小標示：有寫入在路上＝「同步中」，背景更新＝「更新中」，沒網路＝「離線」
@@ -189,7 +190,7 @@ async function start() {
 
 api.setAuthLostHandler(() => { if (state.data || viewRoot) lock('登入已過期，請重新輸入 PIN'); });
 subscribe(onDataChange);
-window.addEventListener('hashchange', () => { closeAllSheets(); renderView(); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => { closeAllSheets(); renderView(true); window.scrollTo(0, 0); });
 
 // 閒置太久自動鎖定（時間取自後端的「閒置登出分鐘」）
 ['pointerdown', 'keydown', 'touchstart'].forEach((ev) => window.addEventListener(ev, () => { lastActive = Date.now(); }, { passive: true }));

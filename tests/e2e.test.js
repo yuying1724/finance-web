@@ -2749,6 +2749,7 @@ test('在別的月份畫面改上個月的交易：明細的月份統計、圖�
     const edit = async (n) => {
       await page.click('.item:has-text("上月店")'); await page.click('.sheet button:has-text("編輯")');
       await page.waitForSelector('[data-testid=tx-save]'); await page.fill('.sheet input[aria-label="金額"]', String(n)); await a.save();
+      await page.waitForSelector('.sheet', { state: 'detached' }); await page.waitForTimeout(60); // 等關視窗的「退回上一頁」做完再換頁
     };
     await page.evaluate(() => { location.hash = '#/tx'; }); await seen('支出 NT$7');
     await page.click('[aria-label=上個月]');
@@ -2768,5 +2769,67 @@ test('在別的月份畫面改上個月的交易：明細的月份統計、圖�
     await page.waitForTimeout(2000);
     assert.match(await page.locator('[data-testid=sp-months]').innerText(), /NT\$300/, '晚回來的舊查詢不會蓋掉新數字');
     await page.unrouteAll({ behavior: 'ignoreErrors' });
+  });
+});
+
+test('交易頁期間與篩選：從首頁或帳戶點進來不留上次的篩選；清除篩選；整年／全部／自訂日期；股息等「不算收支」有金額', { skip }, async () => {
+  await withApp({ demo: false }, async (a) => {
+    const { page } = a, be = a.s.backend, D = be.ctx.FinDates;
+    const ok = (r) => { assert.ok(r.ok, JSON.stringify(r)); return r.data; };
+    const today = D.today(Date.now()), prev = D.addMonths(today.slice(0, 7), -1), y0 = Number(today.slice(0, 4));
+    const acct = (name, type = '銀行') => ok(be.call('upsertAccount', { account: { name, type, defaultSymbol: 'TWD' } })).account.id;
+    const bank = acct('甲銀'), bank2 = acct('乙銀'), sec = acct('證券', '證券');
+    ok(be.call('upsertInstrument', { instrument: { symbol: '0050', name: '元大台灣50', type: 'ETF', market: '台股', quote: 'TWD', decimals: 0 } }));
+    const categoryId = be.call('bootstrap').data.categories.find((c) => c.name === '早餐').id;
+    const add = (tx) => ok(be.call('addTransaction', { tx }));
+    const spend = (date, srcQty, srcAccount = bank) => add({ type: '支出', date, srcAccount, srcSymbol: 'TWD', srcQty, categoryId });
+    spend(today, 30); spend(today, 5, bank2); spend(prev + '-10', 400); spend(`${y0 - 1}-01-05`, 7000);
+    add({ type: '買入', date: today, srcAccount: bank, srcSymbol: 'TWD', srcQty: 1001, dstAccount: sec, dstSymbol: '0050', dstQty: 10, amount: 1000, fee: 1, settleDate: today });
+    add({ type: '股息', date: today, dstAccount: bank, dstSymbol: 'TWD', dstQty: 90, amount: 100, fee: 10, relatedSymbol: '0050' });
+    await a.login(); await page.waitForSelector('[data-testid=networth]');
+    const count = (n) => page.waitForFunction((x) => { const e = document.querySelector('[data-testid=ft-count]'); return e && e.textContent === `共 ${x} 筆`; }, n);
+    const acctSel = page.locator('select[aria-label=帳戶]'), clear = page.locator('[data-testid=tx-clear]');
+    const home = async (sel) => { await a.tab('home'); await page.click(sel); await page.waitForSelector('.day-head'); };
+
+    // 點帳戶 → 手動改回全部 → 再點同一個帳戶，還是要篩選
+    await home(`a[href="#/tx?acct=${bank2}"]`); await count(1); assert.equal(await acctSel.inputValue(), bank2);
+    await acctSel.selectOption(''); await page.waitForFunction(() => !document.querySelector('[data-testid=ft-count]'));
+    await home(`a[href="#/tx?acct=${bank2}"]`); await count(1); assert.equal(await acctSel.inputValue(), bank2);
+    await page.click('[aria-label=上個月]');
+    // 切到別的分頁再回來：保留；從首頁「看明細」：回到這個月、沒有篩選
+    await a.tab('todo'); await a.tab('tx'); assert.equal(await acctSel.inputValue(), bank2);
+    await home('a:has-text("看明細")');
+    assert.equal(await acctSel.inputValue(), ''); assert.match(await page.locator('.month-nav .m').innerText(), new RegExp(`${Number(today.slice(5, 7))} 月`));
+    assert.equal(await clear.isVisible(), false);
+
+    // 股息：只剩「不算收支」那一塊
+    await page.selectOption('select[aria-label=類型]', '股息'); await count(1);
+    assert.match(await page.locator('[data-testid=ft-x-dividend]').innerText(), /股息 1 筆\s*實收 NT\$90\s*稅前 NT\$100、手續費 NT\$10/);
+    assert.equal(await page.locator('[data-testid=ft-income]').count(), 0);
+    await page.selectOption('select[aria-label=類型]', '投資'); await count(2);
+    assert.match(await page.locator('[data-testid=ft-x-buy]').innerText(), /實付 NT\$1,001\s*已含手續費 NT\$1/);
+    if (process.env.FIN_SHOT) await page.screenshot({ path: process.env.FIN_SHOT + '-invest.png', fullPage: true });
+    await clear.click(); await page.waitForFunction(() => !document.querySelector('[data-testid=filter-totals]')); assert.equal(await clear.isVisible(), false);
+
+    // 期間
+    const period = (p) => page.click(`[data-testid=tx-period] [data-period=${p}]`);
+    const expense = () => page.locator('[data-testid=ft-expense]').innerText();
+    await period('all'); await count(6); assert.equal(await expense(), 'NT$7,435'); assert.equal(await page.locator('.month-nav').isVisible(), false);
+    await period('year'); await page.click('[aria-label=上一年]');
+    await count(prev.startsWith(String(y0)) ? 1 : 2); assert.match(await page.locator('.month-nav .m').innerText(), new RegExp(`${y0 - 1} 年`));
+    await page.click('[aria-label=下一年]');
+    await period('custom'); await page.fill('[aria-label=開始日期]', prev + '-10'); await page.fill('[aria-label=結束日期]', prev + '-10');
+    await count(1); assert.equal(await expense(), 'NT$400');
+    await page.fill('[aria-label=結束日期]', prev + '-01');
+    await page.waitForFunction(() => /開始日期不能晚於結束日期/.test((document.querySelector('[data-testid=tx-range-error]') || {}).textContent || ''));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '手機寬度不會橫向捲動');
+
+    // 單月打關鍵字：自動找全部期間、上面不顯示單月統計；按回「單月」就只找這個月
+    await period('month'); await page.fill('input[aria-label=搜尋]', '早餐'); await count(4);
+    assert.equal(await page.locator('.stats').first().isVisible(), false);
+    await period('month'); await count(2);
+    await page.fill('input[aria-label=搜尋]', '0050'); await count(2);
+    await page.fill('input[aria-label=搜尋]', '7000'); await page.waitForSelector('.empty'); await period('all'); await count(1);
+    if (process.env.FIN_SHOT) await page.screenshot({ path: process.env.FIN_SHOT + '-all.png', fullPage: true });
   });
 });

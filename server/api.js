@@ -1221,7 +1221,7 @@ var FinApi = (function () {
         categoryId: str(f.categoryId), q: str(f.q).slice(0, 60), status: str(f.status), includeVoid: !!f.includeVoid,
         tag: str(f.tag).slice(0, 20), merchant: str(f.merchant).slice(0, 40), groupId: str(f.groupId).slice(0, 20),
       };
-      var all = FinLedger.filterTransactions(c.txRows, filters, { accounts: c.accounts, categories: c.categories });
+      var all = FinLedger.filterTransactions(c.txRows, filters, { accounts: c.accounts, categories: c.categories, instruments: c.instruments });
       var limit = Math.min(MAX_PAGE, Math.max(1, Number(p.limit) || 50));
       var offset = Math.max(0, Number(p.offset) || 0);
       var out = { items: all.slice(offset, offset + limit).map(pub), total: all.length };
