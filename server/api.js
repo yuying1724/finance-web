@@ -1046,12 +1046,15 @@ var FinApi = (function () {
     },
   };
 
+  /** 收支統計（FinReport、FinFlow）要用的對照資料 */
+  function reportCtx(c) { return { instruments: c.instruments, prices: c.prices, base: c.base, categories: c.categories, accounts: c.accounts }; }
+
   H.bootstrap = {
     fn: function (p, env) {
       var c = loadContext(env.now);
       var calc = computeAll(c);
       var cardOv = cardOverview(c, c.today);
-      var month = FinReport.monthSummary(c.txRows, { instruments: c.instruments, prices: c.prices, base: c.base, categories: c.categories }, FinDates.ymOf(c.today));
+      var month = FinReport.monthSummary(c.txRows, reportCtx(c), FinDates.ymOf(c.today));
       var recent = FinLedger.filterTransactions(c.txRows, {}, { accounts: c.accounts, categories: c.categories }).slice(0, 8).map(pub);
       var nw = calc.netWorth;
       return {
@@ -1223,7 +1226,7 @@ var FinApi = (function () {
       var offset = Math.max(0, Number(p.offset) || 0);
       var out = { items: all.slice(offset, offset + limit).map(pub), total: all.length };
       // p.totals：連同篩選結果的合計一起回傳（算全部符合的交易，不受 limit 影響）
-      if (p.totals) out.totals = FinReport.listTotals(all, { accounts: c.accounts, categories: c.categories, instruments: c.instruments, base: c.base });
+      if (p.totals) out.totals = FinReport.listTotals(all, reportCtx(c));
       return out;
     },
   };
@@ -1233,7 +1236,7 @@ var FinApi = (function () {
       var ym = str(p.ym);
       if (!/^\d{4}-\d{2}$/.test(ym)) throw FinFail('BAD_REQUEST', '月份格式應為 yyyy-MM');
       var c = loadContext(env.now);
-      var out = FinReport.monthSummary(c.txRows, { instruments: c.instruments, prices: c.prices, base: c.base, categories: c.categories }, ym);
+      var out = FinReport.monthSummary(c.txRows, reportCtx(c), ym);
       // 投資（交易頁月份統計第二行）：這個月的買入、賣出、股息、已實現、未實現變化；未來的月份不算
       var r = FinDates.monthRange(ym);
       if (r.from <= c.today) {
@@ -1294,16 +1297,16 @@ var FinApi = (function () {
 
   /**
    * 每月支出（給「每月支出」圖表）：最近 months 個月（含 endYm，預設本月）每個月的支出合計與各分類金額。
-   * 規則同 monthSummary：支出交易加總、退款抵銷同分類；轉帳、買賣、調整、股息都不算。只回傳「支出」分類的金額（收入分類不列）。
+   * 規則同 monthSummary（FinFlow）：支出交易加總、退款抵銷同分類、回饋列成負的「回饋」（分類 FinFlow.REBATE_ID）；轉帳、買賣、調整、股息都不算。只回傳「支出」分類的金額（收入分類不列）。
    * 分期付款：不用購買當月的全額，改成每期金額算在該期出帳（結帳日）的月份，比較接近每個月實際要付的錢（帳本身不變）。
    * startYm：開始記帳的月份＝最早一筆「非分期」支出的月份，前端只顯示這個月以後。
    */
   /**
-   * 每個月的支出（支出扣掉退款，分期依每期金額算在出帳月份）與收入；getMonthlyExpenses 和 getYearSummary 共用。
+   * 每個月的支出（支出扣掉退款和回饋，分期依每期金額算在出帳月份）與收入；getMonthlyExpenses 和 getYearSummary 共用。
    * 回傳 { startYm, months: [{ym, expense, income, installment, byCategory, missing, items}] }
    */
   function expenseMonths(c, yms) {
-    var ctx = { instruments: c.instruments, prices: c.prices, base: c.base, categories: c.categories };
+    var ctx = reportCtx(c);
     var sched = installmentSchedules(c);
     var instTx = {};
     sched.forEach(function (sc) { instTx[sc.txId] = true; });
@@ -1328,21 +1331,22 @@ var FinApi = (function () {
     var want = {};
     yms.forEach(function (ym) { want[ym] = []; });
     plainTx.forEach(function (t) {
-      if (t.status !== '有效' || (t.type !== '支出' && t.type !== '退款')) return;
+      if (t.status !== '有效') return;
+      var x = FinFlow.classify(t, ctx);
+      if (!x || !x.expense) return;
       var bucket = want[t.date.slice(0, 7)];
       if (!bucket) return;
-      var out1 = t.type === '支出', sym = out1 ? t.srcSymbol : t.dstSymbol, qty = out1 ? t.srcQty : t.dstQty;
-      var up1 = FinValuation.unitPrice(sym, c.instruments, c.prices, c.base, 0);
-      if (up1 === null || qty === null) return;
-      bucket.push({ id: t.id, date: t.date, categoryId: t.categoryId, amount: FinMoney.round((out1 ? 1 : -1) * qty * up1, dec), merchant: t.merchant || '', note: note30(t),
-        account: out1 ? t.srcAccount : t.dstAccount, kind: out1 ? '支出' : '退款', symbol: sym, qty: qty });
+      var up1 = FinValuation.unitPrice(x.symbol, c.instruments, c.prices, c.base, 0);
+      if (up1 === null || x.qty === null) return;
+      bucket.push({ id: t.id, date: t.date, categoryId: x.categoryId, amount: FinMoney.round(x.expense * x.qty * up1, dec), merchant: t.merchant || '', note: note30(t),
+        account: x.account, kind: x.kind === 'spent' ? '支出' : x.kind === 'rebate' ? '回饋' : '退款', symbol: x.symbol, qty: x.qty });
     });
     var months = yms.map(function (ym) {
       var m = FinReport.monthSummary(plainTx, ctx, ym);
       var byCat = {};
-      m.byCategory.forEach(function (x) { var k = c.categories[x.categoryId]; if (!k || k.type === '支出') byCat[x.categoryId] = (byCat[x.categoryId] || 0) + x.amount; });
+      m.byCategory.forEach(function (x) { if (x.type === '支出') byCat[x.categoryId] = (byCat[x.categoryId] || 0) + x.amount; });
       var incomeByCat = {};
-      m.byCategory.forEach(function (x) { var k = c.categories[x.categoryId]; if (k && k.type === '收入') incomeByCat[x.categoryId] = (incomeByCat[x.categoryId] || 0) + x.amount; });
+      m.byCategory.forEach(function (x) { if (x.type === '收入') incomeByCat[x.categoryId] = (incomeByCat[x.categoryId] || 0) + x.amount; });
       var instAmt = 0;
       Object.keys(instByYm[ym] || {}).forEach(function (cid) { byCat[cid] = (byCat[cid] || 0) + instByYm[ym][cid]; instAmt += instByYm[ym][cid]; });
       var cats = Object.keys(byCat).map(function (cid) { return { categoryId: cid, amount: FinMoney.round(byCat[cid], dec) }; })
@@ -1385,7 +1389,7 @@ var FinApi = (function () {
       var cur = r.months.slice(12), prev = r.months.slice(0, 12);
       var cutoff = year === thisYear ? Number(c.today.slice(5, 7)) : 12;
       var top = [];
-      cur.slice(0, cutoff).forEach(function (mm) { mm.items.forEach(function (x) { if (x.kind !== '退款') top.push(x); }); });
+      cur.slice(0, cutoff).forEach(function (mm) { mm.items.forEach(function (x) { if (x.kind !== '退款' && x.kind !== '回饋') top.push(x); }); });
       top.sort(function (a, b) { return b.amount - a.amount || (a.date < b.date ? 1 : -1); });
       return { base: c.base, today: c.today, year: year, startYm: r.startYm, cutoffMonth: cutoff,
         months: cur.map(slim), prevMonths: prev.map(slim), topItems: top.slice(0, 12) };

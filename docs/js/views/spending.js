@@ -1,7 +1,7 @@
 import { h, mount } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, accountById } from '../store.js';
-import { money, catIconStyle } from '../fmt.js';
+import { money, catIconStyle, reportCategory } from '../fmt.js';
 import { errorText, loading } from '../ui.js';
 import { cachedRead } from '../readcache.js';
 import { renderYear } from './yearview.js';
@@ -10,7 +10,7 @@ import { renderYear } from './yearview.js';
  * 每月支出圖表（首頁「本月」卡 → 支出圖表）：
  *  - 上半部：最近 6／12 個月每月支出的長條圖（單一數列、同一個顏色），點長條切換下面看的月份，虛線是期間平均
  *  - 下半部：選定月份的大分類圓餅圖（花最多的 5 類＋其他）與排行（金額、占比、細條），點大分類展開細項，同時上面的圖改成只看這個分類的每月金額
- * 資料來自後端 getMonthlyExpenses（支出加總、退款抵銷，轉帳／買賣／調整不算；分期依每期金額算在出帳月份），只顯示開始記帳以後的月份；
+ * 資料來自後端 getMonthlyExpenses（支出加總、扣掉退款和回饋，轉帳／買賣／調整不算；分期依每期金額算在出帳月份），只顯示開始記帳以後的月份；
  * 圖下面列出每個月的合計，點一下換月份。
  */
 const RANGES = [[6, '6 個月'], [12, '12 個月']];
@@ -19,7 +19,7 @@ function s(tag, attrs) { const el = document.createElementNS(SVG, tag); Object.e
 const monthNum = (ym) => Number(ym.slice(5, 7));
 const ymLabel = (ym) => `${ym.slice(0, 4)} 年 ${monthNum(ym)} 月`;
 
-function catById(id) { return (state.data.categories || []).find((c) => c.id === id) || null; }
+function catById(id) { return reportCategory(id); }
 /** 分類 → 大分類 ID（沒有上層就是自己；找不到分類算「未分類」） */
 function parentOf(id) {
   const c = catById(id);
@@ -49,7 +49,7 @@ function itemRow(x, base) {
   const title = x.merchant || x.note || (catById(x.categoryId) || {}).name || '未分類';
   const acct = (accountById(x.account) || {}).name || '';
   const sub = x.kind === '分期' ? `分期 第 ${x.n}/${x.terms} 期 · ${md(x.date)} 購買，總額 ${money(x.total, x.symbol || base, { whole: true })}`
-    : [x.kind === '退款' ? '退款' : '', acct, x.merchant && x.note ? x.note : ''].filter(Boolean).join(' · ');
+    : [x.kind === '退款' || x.kind === '回饋' ? x.kind : '', acct, x.merchant && x.note ? x.note : ''].filter(Boolean).join(' · ');
   return h('li', { 'data-testid': 'sp-item', 'data-kind': x.kind }, h('div', { class: 'item' },
     h('div', { class: 'muted small', style: { minWidth: '38px' } }, md(x.kind === '分期' ? x.closeDate : x.date)),
     h('div', { class: 'grow', style: { minWidth: 0 } }, h('div', { class: 't', style: { fontWeight: 500 } }, title, x.kind === '分期' ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, '分期') : null), sub ? h('div', { class: 's' }, sub) : null),
@@ -270,7 +270,7 @@ export function mountSpending(container, opts = {}) {
             h('div', { class: 'amt small' }, money(k.amount, base, { whole: true }))), kOpen ? itemList(kItems, base) : null);
         }));
       } else if (isOpen && its.length) kids = itemList(its, base);
-      const toList = isOpen && opts.onShowList ? h('button', { type: 'button', class: 'link-btn small', 'data-testid': 'sp-to-list', style: { margin: '2px 0 8px 50px' },
+      const toList = isOpen && opts.onShowList && g.id !== FinFlow.REBATE_ID ? h('button', { type: 'button', class: 'link-btn small', 'data-testid': 'sp-to-list', style: { margin: '2px 0 8px 50px' },
         onclick: () => opts.onShowList(ui.ym, ui.kid || g.id) }, `看 ${monthNum(ui.ym)} 月「${(catById(ui.kid || g.id) || {}).name || name}」的交易明細 ›`) : null;
       return h('li', null, row, kids, toList);
     });
@@ -288,7 +288,7 @@ export function mountSpending(container, opts = {}) {
         return pie ? h('div', { class: 'sp-donut-wrap', 'data-testid': 'sp-donut' }, pie, ui.dtip) : null; })(),
       groups.length ? h('ul', { class: 'list' }, rows) : h('div', { class: 'muted', style: { padding: '8px 0' } }, '這個月沒有支出'),
       cur.missing && cur.missing.length ? h('div', { class: 'muted small' }, `有外幣交易查不到匯率，沒算進去：${cur.missing.join('、')}`) : null,
-      h('div', { class: 'muted small', style: { marginTop: '8px' } }, `點長條或月份換月份；點分類展開細項，再點細項可以看這個月算進去的每一筆（分期會標第幾期），上面的圖會改成只看這個分類。「交易明細」只列購買日在這個月的交易，所以之前買的分期不會出現在明細裡。支出＝支出交易扣掉退款，轉帳、投資買賣、繳卡費都不算；分期付款依每期金額算在出帳的月份。從 ${ui.data.startYm.slice(0, 4)}/${monthNum(ui.data.startYm)} 月（開始記帳）起算。`));
+      h('div', { class: 'muted small', style: { marginTop: '8px' } }, `點長條或月份換月份；點分類展開細項，再點細項可以看這個月算進去的每一筆（分期會標第幾期），上面的圖會改成只看這個分類。「交易明細」只列購買日在這個月的交易，所以之前買的分期不會出現在明細裡。支出＝支出交易扣掉退款和回饋（回饋不算收入），轉帳、投資買賣、繳卡費都不算；分期付款依每期金額算在出帳的月份。從 ${ui.data.startYm.slice(0, 4)}/${monthNum(ui.data.startYm)} 月（開始記帳）起算。`));
   }
 
   // 資料：本機快取先畫（跨次開啟也有），資料版本變了或超過 5 分鐘才背景重抓

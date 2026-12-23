@@ -1,7 +1,7 @@
 'use strict';
 /**
  * 前端建置：
- *  1. 把前端需要的核心模組（金額、日期）複製到 docs/js/core/，去掉 Node 專用區塊（前端與後端共用同一份計算邏輯）。
+ *  1. 把前端需要的核心模組（金額、日期、收支分類規則）複製到 docs/js/core/，去掉 Node 專用區塊（前端與後端共用同一份計算邏輯）。
  *  2. 產生 docs/sw.js：把 docs/ 底下所有檔案列進快取清單，版本號用「檔案內容的雜湊」——
  *     改了任何一個檔案版本就自動變，不用手動維護清單和版本號，手機上的 App 一定會抓到新版。
  */
@@ -12,7 +12,7 @@ const { strip } = require('./build-gas.js');
 
 const ROOT = path.join(__dirname, '..');
 const DOCS = path.join(ROOT, 'docs');
-const SHARED = ['money.js', 'dates.js'];
+const SHARED = ['money.js', 'dates.js', 'flow.js'];
 
 function buildCore() {
   const outDir = path.join(DOCS, 'js/core');

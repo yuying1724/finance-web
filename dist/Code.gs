@@ -152,7 +152,7 @@ var FinSchema = (function () {
     ENUMS: ENUMS, ENABLED_TX_TYPES: ENABLED_TX_TYPES, LIABILITY_TYPES: LIABILITY_TYPES, TABLES: TABLES,
     OPTION_LISTS: OPTION_LISTS, OPTIONS_SHEET: OPTIONS_SHEET, SHEET_ORDER: SHEET_ORDER, headers: headers, colOf: colOf,
     DB_VERSION: 1,
-    APP_VERSION: '0.9.102',
+    APP_VERSION: '0.9.103',
   };
   return api;
 })();
@@ -1694,54 +1694,17 @@ var FinValidate = (function () {
   return { validateTransaction: validateTransaction, safeText: safeText, normalizeTags: normalizeTags };
 })();
 
-// ==================== core/report.js ====================
+// ==================== core/flow.js ====================
 /**
- * 收支報表規則（設計文件 7.2）：
- *  - 收入 = 「收入」交易；支出 = 「支出」交易；退款抵銷同分類的支出
- *  - 轉帳、換匯、買入、賣出、股數調整、調整 都不算收入或支出
- * 第 1 批以「目前價格」換算外幣；歷史匯率會在報表批次加入。
+ * 收支分類規則：一筆交易在收支統計裡算什麼。前後端所有收支統計（首頁、交易頁月份統計、篩選合計、支出圖表、年度總覽、
+ * 存檔當下的本機估算）都用這一份，要改規則只改這裡。
+ *  - 收入：「收入」，但不含回饋
+ *  - 支出：「支出」－退款－回饋
+ *  - 轉帳：不算收支（篩選合計另外列）；換匯、買賣、股息、股數調整、調整：都不算
  */
-var FinReport = (function () {
-
-  /** 交易金額（收入用目的端、支出用來源端）換算成基準幣別；查不到價格回傳 null */
-  function baseAmount(sym, qty, ctx) {
-    var up = FinValuation.unitPrice(sym, ctx.instruments, ctx.prices, ctx.base || 'TWD', 0);
-    return up === null ? null : qty * up;
-  }
-
-  function monthSummary(txs, ctx, ym) {
-    var base = ctx.base || 'TWD';
-    var dec = ctx.instruments[base] ? ctx.instruments[base].decimals : 0;
-    var income = 0, expense = 0, refund = 0, byCat = {}, missing = [];
-    function miss(sym) { if (missing.indexOf(sym) < 0) missing.push(sym); }
-    for (var i = 0; i < txs.length; i++) {
-      var t = txs[i];
-      if (t.status !== '有效' || t.date.slice(0, 7) !== ym) continue;
-      if (t.type === '收入') {
-        var a = baseAmount(t.dstSymbol, t.dstQty, ctx);
-        if (a === null) { miss(t.dstSymbol); continue; }
-        income += a; byCat[t.categoryId] = (byCat[t.categoryId] || 0) + a;
-      } else if (t.type === '支出') {
-        var b = baseAmount(t.srcSymbol, t.srcQty, ctx);
-        if (b === null) { miss(t.srcSymbol); continue; }
-        expense += b; byCat[t.categoryId] = (byCat[t.categoryId] || 0) + b;
-      } else if (t.type === '退款') {
-        var c = baseAmount(t.dstSymbol, t.dstQty, ctx);
-        if (c === null) { miss(t.dstSymbol); continue; }
-        refund += c; byCat[t.categoryId] = (byCat[t.categoryId] || 0) - c;
-      }
-    }
-    var netExpense = expense - refund;
-    var cats = Object.keys(byCat).map(function (id) {
-      var cat = ctx.categories[id];
-      return { categoryId: id, type: cat ? cat.type : '', amount: FinMoney.round(byCat[id], dec) };
-    });
-    return {
-      ym: ym, base: base,
-      income: FinMoney.round(income, dec), expense: FinMoney.round(netExpense, dec),
-      net: FinMoney.round(income - netExpense, dec), byCategory: cats, missing: missing,
-    };
-  }
+var FinFlow = (function () {
+  /** 回饋沒有對應的支出分類，在分類統計裡歸到這個虛擬分類（金額是負的） */
+  var REBATE_ID = '__rebate';
 
   /** 這筆「收入」是不是回饋：入帳到信用卡（跟信用卡對帳同一個規則），或分類／上層分類的名稱有「回饋」 */
   function isRebate(t, lookups) {
@@ -1753,35 +1716,102 @@ var FinReport = (function () {
   }
 
   /**
-   * 交易清單篩選結果的合計（txs＝已經篩選好的全部交易，不是只有畫面上那一頁）。各幣別分開、不換算：
-   *  - 支出 = 「支出」－退款－回饋；收入不含回饋；轉帳另外列，不算收支
-   *  - 換匯、買賣、股息、股數調整、調整不算收支，只回傳筆數 other；待確認、作廢、已略過的不計入金額，只回傳筆數 excluded
+   * lookups：{ accounts, categories }（id → 資料）。不看狀態（有效／作廢由呼叫的地方決定）。
+   * 回傳 { kind: 'income'|'spent'|'refund'|'rebate'|'transfer', symbol, qty, account, categoryId,
+   *        income: 收入的正負號, expense: 支出的正負號 }；不列入的類型回傳 null
    */
-  function listTotals(txs, lookups) {
-    var instruments = lookups.instruments || {}, base = lookups.base || 'TWD';
-    var bySym = {}, out = { count: txs.length, incomeCount: 0, expenseCount: 0, offsetCount: 0, transferCount: 0, other: 0, excluded: 0 };
-    function add(sym, key, qty) {
-      var dec = instruments[sym] ? instruments[sym].decimals : 8, units;
-      try { units = FinMoney.toUnits(qty, dec); } catch (e) { return false; } // 試算表手動改壞的金額：不計入
-      var r = bySym[sym] || (bySym[sym] = { dec: dec, income: 0, spent: 0, offset: 0, transfer: 0 });
-      r[key] += units;
-      return true;
+  function classify(t, lookups) {
+    function leg(kind, side, categoryId, income, expense) {
+      return { kind: kind, symbol: t[side + 'Symbol'], qty: t[side + 'Qty'], account: t[side + 'Account'], categoryId: categoryId, income: income, expense: expense };
     }
+    switch (t.type) {
+      case '支出': return leg('spent', 'src', t.categoryId, 0, 1);
+      case '退款': return leg('refund', 'dst', t.categoryId, 0, -1);
+      case '收入': return isRebate(t, lookups || {}) ? leg('rebate', 'dst', REBATE_ID, 0, -1) : leg('income', 'dst', t.categoryId, 1, 0);
+      case '轉帳': return leg('transfer', 'src', '', 0, 0);
+      default: return null;
+    }
+  }
+
+  return { REBATE_ID: REBATE_ID, isRebate: isRebate, classify: classify };
+})();
+
+// ==================== core/report.js ====================
+/**
+ * 收支統計（設計文件 7.2）：每筆交易怎麼算由 FinFlow.classify 決定，加總只有 tally 這一段；
+ * 月份統計（換算成基準幣別）與篩選合計（各幣別分開）都從 tally 的結果來，不要另外再加一次。
+ * 外幣以「目前價格」換算；歷史匯率會在報表批次加入。
+ */
+var FinReport = (function () {
+
+  /**
+   * 把一批交易加總，全部用整數最小單位：
+   *  bySym：{ 幣別: { dec, income, spent, offset（退款＋回饋）, transfer, flow（有收支） } }
+   *  byCat：{ '收入|分類ID' 或 '支出|分類ID': { type, categoryId, units: { 幣別: 單位 } } }（退款、回饋是負的支出）
+   *  counts：各種筆數；other＝不算收支的類型，excluded＝沒計入的（待確認、作廢、已略過，或試算表手動改壞的金額）
+   */
+  function tally(txs, lookups) {
+    var instruments = lookups.instruments || {}, bySym = {}, byCat = {};
+    var n = { income: 0, spent: 0, refund: 0, rebate: 0, transfer: 0, other: 0, excluded: 0 };
     txs.forEach(function (t) {
-      if (t.status !== '有效') { out.excluded++; return; }
-      var ok;
-      if (t.type === '支出') { ok = add(t.srcSymbol, 'spent', t.srcQty); if (ok) out.expenseCount++; }
-      else if (t.type === '退款' || isRebate(t, lookups)) { ok = add(t.dstSymbol, 'offset', t.dstQty); if (ok) out.offsetCount++; }
-      else if (t.type === '收入') { ok = add(t.dstSymbol, 'income', t.dstQty); if (ok) out.incomeCount++; }
-      else if (t.type === '轉帳') { ok = add(t.srcSymbol, 'transfer', t.srcQty); if (ok) out.transferCount++; }
-      else { out.other++; return; }
-      if (!ok) out.excluded++;
+      if (t.status !== '有效') { n.excluded++; return; }
+      var x = FinFlow.classify(t, lookups);
+      if (!x) { n.other++; return; }
+      var dec = instruments[x.symbol] ? instruments[x.symbol].decimals : 8, units;
+      try { units = FinMoney.toUnits(x.qty, dec); } catch (e) { n.excluded++; return; }
+      n[x.kind]++;
+      var r = bySym[x.symbol] || (bySym[x.symbol] = { dec: dec, income: 0, spent: 0, offset: 0, transfer: 0, flow: false });
+      r[x.kind === 'refund' || x.kind === 'rebate' ? 'offset' : x.kind] += units;
+      if (x.kind === 'transfer') return;
+      r.flow = true;
+      var type = x.income ? '收入' : '支出', key = type + '|' + x.categoryId;
+      var c = byCat[key] || (byCat[key] = { type: type, categoryId: x.categoryId, units: {} });
+      c.units[x.symbol] = (c.units[x.symbol] || 0) + (x.income || x.expense) * units;
     });
-    out.currencies = Object.keys(bySym).sort(function (a, b) { return a === base ? -1 : b === base ? 1 : a < b ? -1 : a > b ? 1 : 0; }).map(function (sym) {
-      var r = bySym[sym], n = function (u) { return FinMoney.fromUnits(u, r.dec); };
-      return { symbol: sym, income: n(r.income), expense: n(r.spent - r.offset), offset: n(r.offset), net: n(r.income - r.spent + r.offset), transfer: n(r.transfer) };
+    return { bySym: bySym, byCat: byCat, counts: n };
+  }
+
+  /** 一個月的收入、支出（已扣退款與回饋）、結餘，換算成基準幣別。ctx：{ instruments, prices, base, categories, accounts } */
+  function monthSummary(txs, ctx, ym) {
+    var base = ctx.base || 'TWD';
+    var dec = ctx.instruments[base] ? ctx.instruments[base].decimals : 0;
+    var sum = tally(txs.filter(function (t) { return t.status === '有效' && t.date.slice(0, 7) === ym; }), ctx);
+    var price = {}, missing = [], income = 0, expense = 0;
+    Object.keys(sum.bySym).forEach(function (sym) {
+      var r = sum.bySym[sym];
+      if (!r.flow) return;
+      var up = FinValuation.unitPrice(sym, ctx.instruments, ctx.prices, base, 0);
+      if (up === null) { missing.push(sym); return; }
+      price[sym] = up;
+      income += FinMoney.fromUnits(r.income, r.dec) * up;
+      expense += FinMoney.fromUnits(r.spent - r.offset, r.dec) * up;
     });
-    return out;
+    var cats = [];
+    Object.keys(sum.byCat).forEach(function (key) {
+      var c = sum.byCat[key], amount = 0, any = false;
+      Object.keys(c.units).forEach(function (sym) {
+        if (price[sym] === undefined) return;
+        any = true; amount += FinMoney.fromUnits(c.units[sym], sum.bySym[sym].dec) * price[sym];
+      });
+      if (any) cats.push({ categoryId: c.categoryId, type: c.type, amount: FinMoney.round(amount, dec) });
+    });
+    return {
+      ym: ym, base: base,
+      income: FinMoney.round(income, dec), expense: FinMoney.round(expense, dec),
+      net: FinMoney.round(income - expense, dec), byCategory: cats, missing: missing,
+    };
+  }
+
+  /** 交易清單篩選結果的合計（txs＝已經篩選好的全部交易，不是只有畫面上那一頁）。各幣別分開、不換算；轉帳另外列 */
+  function listTotals(txs, lookups) {
+    var base = lookups.base || 'TWD', sum = tally(txs, lookups), n = sum.counts;
+    return {
+      count: txs.length, incomeCount: n.income, expenseCount: n.spent, offsetCount: n.refund + n.rebate, transferCount: n.transfer, other: n.other, excluded: n.excluded,
+      currencies: Object.keys(sum.bySym).sort(function (a, b) { return a === base ? -1 : b === base ? 1 : a < b ? -1 : a > b ? 1 : 0; }).map(function (sym) {
+        var r = sum.bySym[sym], q = function (u) { return FinMoney.fromUnits(u, r.dec); };
+        return { symbol: sym, income: q(r.income), expense: q(r.spent - r.offset), offset: q(r.offset), net: q(r.income - r.spent + r.offset), transfer: q(r.transfer) };
+      }),
+    };
   }
 
   return { monthSummary: monthSummary, listTotals: listTotals };
@@ -4203,12 +4233,15 @@ var FinApi = (function () {
     },
   };
 
+  /** 收支統計（FinReport、FinFlow）要用的對照資料 */
+  function reportCtx(c) { return { instruments: c.instruments, prices: c.prices, base: c.base, categories: c.categories, accounts: c.accounts }; }
+
   H.bootstrap = {
     fn: function (p, env) {
       var c = loadContext(env.now);
       var calc = computeAll(c);
       var cardOv = cardOverview(c, c.today);
-      var month = FinReport.monthSummary(c.txRows, { instruments: c.instruments, prices: c.prices, base: c.base, categories: c.categories }, FinDates.ymOf(c.today));
+      var month = FinReport.monthSummary(c.txRows, reportCtx(c), FinDates.ymOf(c.today));
       var recent = FinLedger.filterTransactions(c.txRows, {}, { accounts: c.accounts, categories: c.categories }).slice(0, 8).map(pub);
       var nw = calc.netWorth;
       return {
@@ -4380,7 +4413,7 @@ var FinApi = (function () {
       var offset = Math.max(0, Number(p.offset) || 0);
       var out = { items: all.slice(offset, offset + limit).map(pub), total: all.length };
       // p.totals：連同篩選結果的合計一起回傳（算全部符合的交易，不受 limit 影響）
-      if (p.totals) out.totals = FinReport.listTotals(all, { accounts: c.accounts, categories: c.categories, instruments: c.instruments, base: c.base });
+      if (p.totals) out.totals = FinReport.listTotals(all, reportCtx(c));
       return out;
     },
   };
@@ -4390,7 +4423,7 @@ var FinApi = (function () {
       var ym = str(p.ym);
       if (!/^\d{4}-\d{2}$/.test(ym)) throw FinFail('BAD_REQUEST', '月份格式應為 yyyy-MM');
       var c = loadContext(env.now);
-      var out = FinReport.monthSummary(c.txRows, { instruments: c.instruments, prices: c.prices, base: c.base, categories: c.categories }, ym);
+      var out = FinReport.monthSummary(c.txRows, reportCtx(c), ym);
       // 投資（交易頁月份統計第二行）：這個月的買入、賣出、股息、已實現、未實現變化；未來的月份不算
       var r = FinDates.monthRange(ym);
       if (r.from <= c.today) {
@@ -4451,16 +4484,16 @@ var FinApi = (function () {
 
   /**
    * 每月支出（給「每月支出」圖表）：最近 months 個月（含 endYm，預設本月）每個月的支出合計與各分類金額。
-   * 規則同 monthSummary：支出交易加總、退款抵銷同分類；轉帳、買賣、調整、股息都不算。只回傳「支出」分類的金額（收入分類不列）。
+   * 規則同 monthSummary（FinFlow）：支出交易加總、退款抵銷同分類、回饋列成負的「回饋」（分類 FinFlow.REBATE_ID）；轉帳、買賣、調整、股息都不算。只回傳「支出」分類的金額（收入分類不列）。
    * 分期付款：不用購買當月的全額，改成每期金額算在該期出帳（結帳日）的月份，比較接近每個月實際要付的錢（帳本身不變）。
    * startYm：開始記帳的月份＝最早一筆「非分期」支出的月份，前端只顯示這個月以後。
    */
   /**
-   * 每個月的支出（支出扣掉退款，分期依每期金額算在出帳月份）與收入；getMonthlyExpenses 和 getYearSummary 共用。
+   * 每個月的支出（支出扣掉退款和回饋，分期依每期金額算在出帳月份）與收入；getMonthlyExpenses 和 getYearSummary 共用。
    * 回傳 { startYm, months: [{ym, expense, income, installment, byCategory, missing, items}] }
    */
   function expenseMonths(c, yms) {
-    var ctx = { instruments: c.instruments, prices: c.prices, base: c.base, categories: c.categories };
+    var ctx = reportCtx(c);
     var sched = installmentSchedules(c);
     var instTx = {};
     sched.forEach(function (sc) { instTx[sc.txId] = true; });
@@ -4485,21 +4518,22 @@ var FinApi = (function () {
     var want = {};
     yms.forEach(function (ym) { want[ym] = []; });
     plainTx.forEach(function (t) {
-      if (t.status !== '有效' || (t.type !== '支出' && t.type !== '退款')) return;
+      if (t.status !== '有效') return;
+      var x = FinFlow.classify(t, ctx);
+      if (!x || !x.expense) return;
       var bucket = want[t.date.slice(0, 7)];
       if (!bucket) return;
-      var out1 = t.type === '支出', sym = out1 ? t.srcSymbol : t.dstSymbol, qty = out1 ? t.srcQty : t.dstQty;
-      var up1 = FinValuation.unitPrice(sym, c.instruments, c.prices, c.base, 0);
-      if (up1 === null || qty === null) return;
-      bucket.push({ id: t.id, date: t.date, categoryId: t.categoryId, amount: FinMoney.round((out1 ? 1 : -1) * qty * up1, dec), merchant: t.merchant || '', note: note30(t),
-        account: out1 ? t.srcAccount : t.dstAccount, kind: out1 ? '支出' : '退款', symbol: sym, qty: qty });
+      var up1 = FinValuation.unitPrice(x.symbol, c.instruments, c.prices, c.base, 0);
+      if (up1 === null || x.qty === null) return;
+      bucket.push({ id: t.id, date: t.date, categoryId: x.categoryId, amount: FinMoney.round(x.expense * x.qty * up1, dec), merchant: t.merchant || '', note: note30(t),
+        account: x.account, kind: x.kind === 'spent' ? '支出' : x.kind === 'rebate' ? '回饋' : '退款', symbol: x.symbol, qty: x.qty });
     });
     var months = yms.map(function (ym) {
       var m = FinReport.monthSummary(plainTx, ctx, ym);
       var byCat = {};
-      m.byCategory.forEach(function (x) { var k = c.categories[x.categoryId]; if (!k || k.type === '支出') byCat[x.categoryId] = (byCat[x.categoryId] || 0) + x.amount; });
+      m.byCategory.forEach(function (x) { if (x.type === '支出') byCat[x.categoryId] = (byCat[x.categoryId] || 0) + x.amount; });
       var incomeByCat = {};
-      m.byCategory.forEach(function (x) { var k = c.categories[x.categoryId]; if (k && k.type === '收入') incomeByCat[x.categoryId] = (incomeByCat[x.categoryId] || 0) + x.amount; });
+      m.byCategory.forEach(function (x) { if (x.type === '收入') incomeByCat[x.categoryId] = (incomeByCat[x.categoryId] || 0) + x.amount; });
       var instAmt = 0;
       Object.keys(instByYm[ym] || {}).forEach(function (cid) { byCat[cid] = (byCat[cid] || 0) + instByYm[ym][cid]; instAmt += instByYm[ym][cid]; });
       var cats = Object.keys(byCat).map(function (cid) { return { categoryId: cid, amount: FinMoney.round(byCat[cid], dec) }; })
@@ -4542,7 +4576,7 @@ var FinApi = (function () {
       var cur = r.months.slice(12), prev = r.months.slice(0, 12);
       var cutoff = year === thisYear ? Number(c.today.slice(5, 7)) : 12;
       var top = [];
-      cur.slice(0, cutoff).forEach(function (mm) { mm.items.forEach(function (x) { if (x.kind !== '退款') top.push(x); }); });
+      cur.slice(0, cutoff).forEach(function (mm) { mm.items.forEach(function (x) { if (x.kind !== '退款' && x.kind !== '回饋') top.push(x); }); });
       top.sort(function (a, b) { return b.amount - a.amount || (a.date < b.date ? 1 : -1); });
       return { base: c.base, today: c.today, year: year, startYm: r.startYm, cutoffMonth: cutoff,
         months: cur.map(slim), prevMonths: prev.map(slim), topItems: top.slice(0, 12) };

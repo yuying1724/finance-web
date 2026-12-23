@@ -144,6 +144,8 @@ export function applyTxLocal(next, prev) {
   if (!d) return () => {};
   const snap = { recent: d.recent.slice(), balances: d.balances.map((b) => Object.assign({}, b)), netWorth: Object.assign({}, d.netWorth), month: d.month ? Object.assign({}, d.month) : d.month };
   const ym = String(d.today || '').slice(0, 7);
+  const byId = (list) => Object.fromEntries((list || []).map((r) => [r.id, r]));
+  const lookups = { accounts: byId(d.accounts), categories: byId(d.categories) };
   const apply = (t, sign) => {
     if (!t || t.status !== '有效') return;
     if (t.srcAccount && t.srcSymbol && t.srcQty) bumpBalance(t.srcAccount, t.srcSymbol, -sign * t.srcQty);
@@ -153,9 +155,11 @@ export function applyTxLocal(next, prev) {
     const out = t.srcAccount ? (t.srcQty || 0) : 0, inn = t.dstAccount ? (t.dstQty || 0) : 0;
     d.netWorth.total += sign * (inn - out);
     if (d.month && String(t.date).slice(0, 7) === ym) {
-      if (t.type === '收入') { d.month.income += sign * inn; d.month.net += sign * inn; }
-      else if (t.type === '支出') { d.month.expense += sign * out; d.month.net -= sign * out; }
-      else if (t.type === '退款') { d.month.expense -= sign * inn; d.month.net += sign * inn; }
+      const x = FinFlow.classify(t, lookups); // 跟後端同一份收支規則（core/flow.js）
+      if (x) {
+        const q = sign * (Number(x.qty) || 0);
+        d.month.income += x.income * q; d.month.expense += x.expense * q; d.month.net += (x.income - x.expense) * q;
+      }
     }
   };
   apply(prev, -1);

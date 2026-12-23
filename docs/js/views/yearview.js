@@ -1,7 +1,7 @@
 import { h, mount } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, accountById } from '../store.js';
-import { money, catIconStyle } from '../fmt.js';
+import { money, catIconStyle, reportCategory } from '../fmt.js';
 import { errorText, loading } from '../ui.js';
 import { cachedRead } from '../readcache.js';
 
@@ -11,12 +11,12 @@ import { cachedRead } from '../readcache.js';
  *  - 每月支出長條圖（實心＝今年，橫線＝去年同一個月），點長條回到那個月的月圖表
  *  - 大分類排行：今年多少、占比、比去年同期多／少；點一下展開細項
  *  - 收入來源、今年最大筆的支出（房租、保險、年費這種一年一次的）
- * 資料來自後端 getYearSummary（支出＝支出扣掉退款，分期依每期金額算在出帳月份；轉帳、投資買賣、繳卡費都不算）。
+ * 資料來自後端 getYearSummary（支出＝支出扣掉退款和回饋，分期依每期金額算在出帳月份；轉帳、投資買賣、繳卡費都不算）。
  */
 const SVG = 'http://www.w3.org/2000/svg';
 function s(tag, attrs) { const el = document.createElementNS(SVG, tag); Object.entries(attrs || {}).forEach(([k, v]) => el.setAttribute(k, String(v))); return el; }
 const W0 = (n) => money(n, state.data.base, { whole: true });
-function catById(id) { return (state.data.categories || []).find((c) => c.id === id) || null; }
+function catById(id) { return reportCategory(id); }
 function parentOf(id) { const c = catById(id); return c ? (c.parentId || c.id) : ''; }
 function niceMax(v) {
   if (!(v > 0)) return 1;
@@ -205,5 +205,5 @@ export function renderYear(body, opts = {}) {
     groups.length ? h('ul', { class: 'list', 'data-testid': 'yr-cats' }, rows) : h('div', { class: 'muted', style: { padding: '8px 0' } }, '這一年沒有支出'),
     incomeBox, topBox,
     missing.length ? h('div', { class: 'muted small' }, `有外幣交易查不到匯率，沒算進去：${missing.join('、')}`) : null,
-    h('div', { class: 'muted small', style: { marginTop: '8px' } }, `支出＝支出交易扣掉退款，轉帳、投資買賣、繳卡費都不算；分期付款依每期金額算在出帳的月份。${isThis ? '今年跟去年比的時候，只比 1 月到這個月。' : ''}${startNote}`));
+    h('div', { class: 'muted small', style: { marginTop: '8px' } }, `支出＝支出交易扣掉退款和回饋（回饋不算收入），轉帳、投資買賣、繳卡費都不算；分期付款依每期金額算在出帳的月份。${isThis ? '今年跟去年比的時候，只比 1 月到這個月。' : ''}${startNote}`));
 }

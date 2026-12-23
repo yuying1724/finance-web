@@ -2495,7 +2495,6 @@ test('交易頁篩選合計：有篩選才顯示；大分類連子分類、退�
     assert.match(await val('TWD', 'ft-offset'), /退款／回饋 NT\$100/);
     assert.equal(await val('USD', 'ft-expense'), 'US$12.50');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '手機寬度不會橫向捲動');
-    if (process.env.FIN_SHOT) await page.screenshot({ path: process.env.FIN_SHOT, fullPage: true });
 
     await page.selectOption('[data-testid=tx-cat-filter]', '');
     await page.selectOption('select[aria-label=帳戶]', bank); await count(4);
@@ -2507,6 +2506,45 @@ test('交易頁篩選合計：有篩選才顯示；大分類連子分類、退�
     assert.equal(await box.count(), 0, '上個月沒有符合的交易');
     await page.fill('input[aria-label=搜尋]', '早餐店'); await count(1);
     assert.equal(await val('TWD', 'ft-expense'), 'NT$1,300', '搜尋是全部期間');
+  });
+});
+
+test('回饋從支出扣：首頁月份卡片（存檔當下的估算也一樣）、交易頁月份統計、支出圖表、年度總覽', { skip }, async () => {
+  await withApp({ demo: false }, async (a) => {
+    const { page } = a, be = a.s.backend;
+    const today = be.ctx.FinDates.today(Date.now());
+    const ok = (r) => { assert.ok(r.ok, JSON.stringify(r)); return r.data; };
+    const card = ok(be.call('upsertAccount', { account: { name: '甲卡', type: '信用卡', defaultSymbol: 'TWD' } })).account.id;
+    const cats = be.call('bootstrap').data.categories;
+    const food = cats.find((c) => c.name === '早餐').id, other = cats.find((c) => c.name === '其他收入').id;
+    ok(be.call('addTransaction', { tx: { type: '支出', date: today, srcAccount: card, srcSymbol: 'TWD', srcQty: 1000, categoryId: food } }));
+    const rebate = { type: '收入', date: today, dstAccount: card, dstSymbol: 'TWD', dstQty: 50, categoryId: other, note: '刷卡回饋' };
+    await a.login(); await page.waitForSelector('[data-testid=networth]');
+    // 還沒送後端、只在本機先估算的那一版
+    const local = await page.evaluate(async (t) => {
+      const { applyTxLocal } = await import('/js/data.js'); const { state } = await import('/js/store.js');
+      const undo = applyTxLocal({ id: 'tmp', status: '有效', ...t }); const m = { ...state.data.month }; undo();
+      return [m.income, m.expense, m.net, state.data.month.expense];
+    }, rebate);
+    assert.deepEqual(local, [0, 950, -950, 1000]);
+    ok(be.call('addTransaction', { tx: rebate }));
+    await page.reload(); await page.waitForSelector('[data-testid=networth]');
+    const stats = (t) => page.waitForFunction((x) => [...document.querySelectorAll('.stats')].some((e) => e.innerText.replace(/\s+/g, ' ').includes(x)), t);
+    await stats('收入 NT$0 支出 NT$950 結餘 -NT$950');
+    await page.evaluate(() => { location.hash = '#/tx'; });
+    await page.waitForSelector('[data-testid=tx-cat-filter]');
+    await stats('收入 NT$0 支出 NT$950 結餘 -NT$950');
+    await page.evaluate(() => { location.hash = '#/tx?view=chart'; });
+    await page.waitForSelector('[data-testid=sp-cat][data-cat="回饋"]');
+    assert.equal(digits(await page.locator('[data-testid=sp-total]').innerText()), 950);
+    assert.match(await page.locator('[data-testid=sp-cat][data-cat="回饋"]').innerText(), /-NT\$50/);
+    await page.click('[data-testid=sp-cat][data-cat="回饋"]');
+    await page.waitForSelector('[data-testid=sp-item][data-kind="回饋"]');
+    assert.equal(await page.locator('[data-testid=sp-to-list]').count(), 0, '回饋不是真的分類，沒有「看明細」連結');
+    await page.click('[data-testid=sp-year]');
+    await page.waitForSelector('[data-testid=yr-cat][data-cat="回饋"]');
+    assert.equal(digits(await page.locator('[data-testid=yr-expense] .yr-num').innerText()), 950);
+    assert.equal(digits(await page.locator('[data-testid=yr-income] .yr-num').innerText()), 0);
   });
 });
 

@@ -69,6 +69,10 @@ export function categoryInfo(id) {
   return { icon: c.icon || (parent && parent.icon) || 'dots', name: parent ? `${parent.name} › ${c.name}` : c.name, short: c.name, color: c.color || (parent && parent.color) || '' };
 }
 
+/** 圖表用的分類：回饋沒有真的分類，用虛擬分類「回饋」表示（見 core/flow.js） */
+const REBATE_CATEGORY = { id: FinFlow.REBATE_ID, name: '回饋', type: '支出', parentId: '', icon: 'undo', color: '#8fac97' };
+export function reportCategory(id) { return id === REBATE_CATEGORY.id ? REBATE_CATEGORY : categoryById(id) || null; }
+
 /** 分類圖示的顏色樣式（跟「分類」頁一致）：淡底＋分類色；沒有顏色就用預設 */
 export function catIconStyle(color) {
   const c = /^#[0-9a-fA-F]{6}$/.test(color || '') ? color : '#b3a58c';
