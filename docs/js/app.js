@@ -98,14 +98,19 @@ window.addEventListener('online', updateSyncPill);
 window.addEventListener('offline', updateSyncPill);
 
 // 背景更新完如果正在畫面上的輸入框打字（搜尋、金額…），先不要整頁重畫（會失焦、鍵盤收起來），離開輸入框再畫
-let renderWaiting = false;
+// 離開輸入框多半是因為去按別的按鈕：等手指／滑鼠放開再重畫，不然按鈕在按下和放開之間被換掉，那一下會沒反應
+let pressing = false;
+window.addEventListener('pointerdown', () => { pressing = true; }, true);
+['pointerup', 'pointercancel'].forEach((ev) => window.addEventListener(ev, () => { setTimeout(() => { pressing = false; }, 0); }, true));
+function renderWhenReleased() { setTimeout(() => (pressing ? renderWhenReleased() : renderView()), 20); }
+let waitingEl = null; // 正在等哪個輸入框離開焦點（記元素而不是 true／false：那個輸入框被換頁拿掉時不會有 blur，才不會從此都不重畫）
 function onDataChange() {
   updateSyncPill();
   const a = document.activeElement;
   if (viewRoot && a && viewRoot.contains(a) && a.matches('input:not([type=checkbox]):not([type=radio]), textarea, select')) {
-    if (!renderWaiting) {
-      renderWaiting = true;
-      a.addEventListener('blur', () => { renderWaiting = false; setTimeout(renderView, 0); }, { once: true });
+    if (waitingEl !== a) {
+      waitingEl = a;
+      a.addEventListener('blur', () => { if (waitingEl === a) waitingEl = null; renderWhenReleased(); }, { once: true });
     }
     return;
   }

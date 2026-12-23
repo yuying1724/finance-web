@@ -284,7 +284,7 @@ function totalsBox(t) {
 }
 
 // ---------- 交易清單 ----------
-const S = { view: 'list', ym: null, filters: { type: '', accountId: '', categoryId: '', q: '', includeVoid: false }, seq: 0, acctParam: null, cache: null /* 上一次的查詢結果 { key, list, sum }：重畫時先顯示，避免每次都閃「載入中…」 */ };
+const S = { view: 'list', ym: null, filters: { type: '', accountId: '', categoryId: '', q: '', includeVoid: false }, seq: 0, timer: null, load: () => {} /* 目前畫面的查詢 */, acctParam: null, sum: null /* 月份統計 { ym, sum, v }：v＝查的時候的資料版本 */, cache: null /* 上一次的查詢結果 { key, list, sum }：重畫時先顯示，避免每次都閃「載入中…」 */ };
 
 // 交易分頁上方切換「明細｜圖表」（#/tx 與 #/tx?view=chart），兩邊共用月份
 function viewSeg() {
@@ -344,9 +344,9 @@ export function renderTransactions(root, route) {
     catSel.value = S.filters.categoryId;
   }
   fillCats();
-  let timer = null;
   const search = h('input', { type: 'search', placeholder: '搜尋', value: S.filters.q, 'aria-label': '搜尋',
-    oninput: (e) => { clearTimeout(timer); const v = e.target.value; timer = setTimeout(() => { S.filters.q = v; load(); }, 250); } });
+    // 關鍵字馬上記下來，只有查詢延後；延後的查詢用「目前畫面」的 load（中間重畫過的話，舊畫面的 load 會把結果畫到看不到的地方）
+    oninput: (e) => { S.filters.q = e.target.value; clearTimeout(S.timer); S.timer = setTimeout(() => S.load(), 250); } });
   const voidToggle = h('label', { class: 'check small muted full' }, h('input', { type: 'checkbox', checked: S.filters.includeVoid, onchange: (e) => { S.filters.includeVoid = e.target.checked; load(); } }), '顯示已作廢的交易');
 
   mount(root,
@@ -359,7 +359,15 @@ export function renderTransactions(root, route) {
       h('div', { class: 'filters' }, typeSel, acctSel, catSel, search, voidToggle)),
     h('div', { class: 'card', style: { marginTop: '12px' } }, listBox));
 
-  function render(list, sum) {
+  // 月份統計：還沒有這個月的數字就先顯示「…」，不能把別的月份的數字掛在這個月底下
+  function renderSum() {
+      const has = S.sum && S.sum.ym === S.ym, sum = has ? S.sum.sum : null;
+      summaryBox.classList.toggle('is-stale', !has || S.sum.v !== api.writes.version || state.pendingWrites > 0);
+      if (!has) {
+        investBox.style.display = 'none';
+        mount(summaryBox, ['收入', '支出', '結餘'].map((k) => h('div', { class: 'stat' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, '…'))));
+        return;
+      }
       const m = (k, v, kind) => h('div', { class: 'stat' }, h('div', { class: 'k' }, k), h('div', { class: 'v ' + (kind === 'pos' ? 'amt-pos' : '') }, v));
       mount(summaryBox, m('收入', money(sum.income, sum.base), 'pos'), m('支出', money(sum.expense, sum.base)), m('結餘', money(sum.net, sum.base, { sign: true }), sum.net > 0 ? 'pos' : ''));
       // 投資另一行：不算進上面的收入／結餘；點了到投資報表
@@ -372,6 +380,11 @@ export function renderTransactions(root, route) {
           h('div', { class: 'iv-sub muted small' }, `未實現 ${w(iv.unrealizedChange)}　已實現 ${w(iv.realized)}　股息 ${money(iv.dividends, sum.base, { whole: true })}`),
           h('div', { class: 'iv-sub muted small', 'data-testid': 'tx-invest-flow' }, `買入 ${money(iv.buys, sum.base, { whole: true })}　賣出入帳 ${money(iv.sells, sum.base, { whole: true })}`));
       }
+  }
+
+  function render(list) {
+      renderSum();
+      listBox.classList.toggle('is-stale', S.cache.v !== api.writes.version || state.pendingWrites > 0);
       clear(listBox);
       if (S.filters.q.trim()) listBox.appendChild(h('div', { class: 'muted small', style: { padding: '8px 2px 2px' }, 'data-testid': 'search-scope' }, `搜尋「${S.filters.q.trim()}」：全部期間共 ${list.total} 筆`));
       if (!list.items.length) {
@@ -389,26 +402,31 @@ export function renderTransactions(root, route) {
   }
 
   async function load() {
-    const my = ++S.seq;
+    const my = ++S.seq, ym = S.ym;
     const range = FinDates.monthRange(S.ym);
     const key = S.ym + '|' + JSON.stringify(S.filters);
     // 同一組條件剛查過：先畫上次的結果（畫面不會閃），背景再重查
-    if (S.cache && S.cache.key === key) render(S.cache.list, S.cache.sum);
-    else mount(listBox, loading());
+    if (S.cache && S.cache.key === key) {
+      render(S.cache.list);
+      if (state.pendingWrites > 0) return; // 正在存檔：現在查只會查到舊的，存完會再畫一次、那時再查
+    } else { renderSum(); listBox.classList.remove('is-stale'); mount(listBox, loading()); }
     try {
       // 有關鍵字時搜尋全部期間（不限當月），像其他記帳軟體的全域搜尋；沒有關鍵字才照月份列
       const allTime = !!S.filters.q.trim();
-      const [list, sum] = await Promise.all([
+      let v = 0;
+      const [list, sum] = await api.readFresh(() => { v = api.writes.version; return Promise.all([
         api.call('listTransactions', { filters: { ...(allTime ? {} : { from: range.from, to: range.to }), ...S.filters }, limit: 500, totals: true }),
-        api.call('monthSummary', { ym: S.ym }),
-      ]);
+        api.call('monthSummary', { ym }),
+      ]); }, () => my !== S.seq);
       if (my !== S.seq) return;
-      S.cache = { key, list, sum };
-      render(list, sum);
+      S.sum = { ym, sum, v };
+      S.cache = { key, list, v };
+      render(list);
     } catch (e) {
       if (my !== S.seq) return;
       mount(listBox, h('div', { class: 'notice bad' }, errorText(e)));
     }
   }
+  S.load = load;
   load();
 }

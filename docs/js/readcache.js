@@ -7,7 +7,7 @@ import * as api from './api.js';
  *
  *  - 記憶體＋ localStorage（fin.rc），綁定裝置身分（換授權碼就不沿用），每個 action 最多留 8 組參數的結果。
  *  - 首頁資料重新整理過（state.loadedAt 變了，例如剛記一筆交易）或超過 5 分鐘就視為「過期」：先畫舊的、背景重抓；沒過期就直接用，不打後端。
- *  - 同一組 action＋參數同時只會有一個請求。
+ *  - 同一組 action＋參數同時只會有一個請求；查的途中有存檔就自動重查，不會把存檔前的舊數字留在畫面上。
  *
  * 用法：
  *   const r = cachedRead('getYearSummary', { year }, { onData: (data, meta) => draw(data), onError: (e) => ... });
@@ -21,7 +21,7 @@ const inflight = new Map(); // key → Promise
 let loaded = false;
 
 function deviceId() { const s = prefs.session; return s && s.session ? String(s.session).split('.')[0] : ''; }
-function dataStamp() { return state.loadedAt ? new Date(state.loadedAt).getTime() : 0; }
+function dataStamp() { return (state.loadedAt ? new Date(state.loadedAt).getTime() : 0) + ':' + api.writes.version; }
 function keyOf(action, params) { return action + '|' + JSON.stringify(params || {}); }
 
 function load() {
@@ -65,8 +65,9 @@ export function cachedRead(action, params = {}, opts = {}) {
   if (!stale) promise = Promise.resolve(data);
   else if (inflight.has(key)) promise = inflight.get(key);
   else {
-    promise = api.call(action, params, opts.callOpts || {}).then((res) => {
-      mem.set(key, { res, stamp, at: Date.now() });
+    let at = stamp;
+    promise = api.readFresh(() => { at = dataStamp(); return api.call(action, params, opts.callOpts || {}); }).then((res) => {
+      mem.set(key, { res, stamp: at, at: Date.now() });
       save();
       return res;
     }).finally(() => { inflight.delete(key); });

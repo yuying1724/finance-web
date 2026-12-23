@@ -349,6 +349,8 @@ a.item { color: inherit; text-decoration: none; }
 .recon-list .check { padding-top: 2px; }
 .recon-list .grow { cursor: pointer; }
 .recon-list .s { white-space: normal; }
+/* 正在存檔或重查：數字先變淡，表示還不是最新的 */
+.is-stale { opacity: .45; transition: opacity .15s; }
 /* 交易頁：篩選合計 */
 .ft { padding: 10px 12px; margin: 4px 0 8px; border: 1px solid var(--line); border-radius: 12px; line-height: 1.6; }
 .ft-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }

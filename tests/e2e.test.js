@@ -2724,3 +2724,49 @@ test('定期「確認後轉到」：在範本選帳戶；待辦確認利息時�
     assert.equal(be.call('bootstrap').data.recurring.find((t) => t.id === r2.data.recurring.id).confirmTransferTo, '', '不會改到定期的設定');
   });
 });
+
+test('在別的月份畫面改上個月的交易：明細的月份統計、圖表存檔後就是新的數字，不用重新整理；換月份時不會掛著別的月份的數字', { skip }, async () => {
+  await withApp({ demo: false }, async (a) => {
+    const { page } = a, be = a.s.backend;
+    const ok = (r) => { assert.ok(r.ok, JSON.stringify(r)); return r.data; };
+    const today = be.ctx.FinDates.today(Date.now()), prev = be.ctx.FinDates.addMonths(today.slice(0, 7), -1);
+    const bank = ok(be.call('upsertAccount', { account: { name: '甲銀', type: '銀行', defaultSymbol: 'TWD' } })).account.id;
+    const categoryId = be.call('bootstrap').data.categories.find((c) => c.name === '早餐').id;
+    const add = (date, srcQty, merchant) => ok(be.call('addTransaction', { tx: { type: '支出', date, srcAccount: bank, srcSymbol: 'TWD', srcQty, categoryId, merchant } }));
+    add(prev + '-10', 100, '上月店'); add(today, 7, '本月店');
+    await a.login(); await page.waitForSelector('[data-testid=networth]');
+    // 讀取故意比存檔慢很多：存檔前送出的查詢會在存檔後才回來
+    const slow = { getMonthlyExpenses: 1500, monthSummary: 500, listTransactions: 500 };
+    await page.route('**/*', async (r) => {
+      const q = r.request();
+      if (q.method() !== 'POST') return r.continue();
+      const action = JSON.parse(q.postData()).action, res = await r.fetch();
+      await new Promise((x) => setTimeout(x, slow[action] || 50));
+      return r.fulfill({ response: res }).catch(() => {});
+    });
+    const stats = () => page.locator('.stats').first().innerText().then((t) => t.replace(/\s+/g, ' '));
+    const seen = (t) => page.waitForFunction((x) => { const e = document.querySelector('.stats'); return e && !e.classList.contains('is-stale') && e.innerText.replace(/\s+/g, ' ').includes(x); }, t);
+    const edit = async (n) => {
+      await page.click('.item:has-text("上月店")'); await page.click('.sheet button:has-text("編輯")');
+      await page.waitForSelector('[data-testid=tx-save]'); await page.fill('.sheet input[aria-label="金額"]', String(n)); await a.save();
+    };
+    await page.evaluate(() => { location.hash = '#/tx'; }); await seen('支出 NT$7');
+    await page.click('[aria-label=上個月]');
+    assert.match(await stats(), /支出 …/, '還沒查到這個月之前不顯示別的月份的數字');
+    await seen('支出 NT$100');
+    await page.click('[aria-label=下個月]'); await seen('支出 NT$7');
+    await page.fill('input[aria-label=搜尋]', '上月店'); await page.waitForSelector('.item:has-text("上月店")');
+    await edit(200);
+    await page.fill('input[aria-label=搜尋]', ''); await page.click('[aria-label=上個月]');
+    await seen('支出 NT$200');
+    // 圖表：查詢送出後、回來前存檔完成
+    await page.evaluate(() => { location.hash = '#/tx?view=chart'; }); await page.waitForTimeout(150);
+    await page.evaluate(() => { location.hash = '#/tx'; }); await page.waitForSelector('.item:has-text("上月店")');
+    await edit(300);
+    await page.evaluate(() => { location.hash = '#/tx?view=chart'; });
+    await page.waitForFunction(() => /NT\$300/.test((document.querySelector('[data-testid=sp-months]') || {}).innerText || ''), null, { timeout: 8000 });
+    await page.waitForTimeout(2000);
+    assert.match(await page.locator('[data-testid=sp-months]').innerText(), /NT\$300/, '晚回來的舊查詢不會蓋掉新數字');
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  });
+});
