@@ -152,7 +152,7 @@ var FinSchema = (function () {
     ENUMS: ENUMS, ENABLED_TX_TYPES: ENABLED_TX_TYPES, LIABILITY_TYPES: LIABILITY_TYPES, TABLES: TABLES,
     OPTION_LISTS: OPTION_LISTS, OPTIONS_SHEET: OPTIONS_SHEET, SHEET_ORDER: SHEET_ORDER, headers: headers, colOf: colOf,
     DB_VERSION: 1,
-    APP_VERSION: '0.9.111',
+    APP_VERSION: '0.9.112',
   };
   return api;
 })();
@@ -6237,12 +6237,18 @@ var FinApi = (function () {
     if (v === undefined || v === null || v === '' || !isFinite(n)) throw FinFail('VALIDATION', '請輸入' + label);
     return n;
   }
-  /** 必填、要大於 0 的股數和金額（訊息跟編輯表單一樣） */
-  function positiveOrThrow(v, field, label) {
+  /** 必填、要大於 0 的股數和金額（訊息跟編輯表單一樣）；zeroHint：填 0 時多說一句 */
+  function positiveOrThrow(v, field, label, zeroHint) {
     var n = Number(v), empty = v === undefined || v === null || String(v).trim() === '';
-    var msg = empty ? '請輸入' + label : !isFinite(n) ? label + '不是有效的數字' : n <= 0 ? label + '必須大於 0' : '';
+    var msg = empty ? '請輸入' + label : !isFinite(n) ? label + '不是有效的數字' : n <= 0 ? label + '必須大於 0' + (n === 0 && zeroHint ? zeroHint : '') : '';
     if (msg) throw FinFail('VALIDATION', msg, { errors: [{ field: field, message: msg }], warnings: [] });
     return n;
+  }
+  /** 確認待辦（收入、支出、轉帳、換匯、股息）：t＝確認後的內容，有帳戶的那一邊金額都要大於 0。寫入任何一筆之前先檢查 */
+  function checkConfirmAmounts(t) {
+    var fx = t.type === '換匯', hint = '；這一期真的是 0 元的話，請按「略過」';
+    if (t.srcAccount) positiveOrThrow(t.srcQty, 'srcQty', fx ? '賣出金額' : '金額', hint);
+    if (t.dstAccount) positiveOrThrow(t.dstQty, 'dstQty', fx ? '買入金額' : t.type === '股息' ? '實收金額' : '金額', hint);
   }
   /** 選填的手續費、稅款：空白＝0；負數和不是數字的擋下來（訊息跟編輯表單一樣） */
   function optMoneyOrThrow(v, field, label) {
@@ -6358,6 +6364,7 @@ var FinApi = (function () {
         }
         var out = [];
         if (legs.length > 1 || !p.trade) {
+          legs.forEach(checkConfirmAmounts); // 金額還沒定的不能直接確認
           // 一組交易（例如貸款還款的本金＋利息）或沒有帶修改資料：金額已由排程算好，直接確認、不改金額
           var plainXfer = legs.length === 1 ? confirmTransferFor(c, row, row.recurringId ? FinRepo.findById('recurring', row.recurringId) : null, row, null) : null;
           out = confirmAsIs(legs, plainXfer, now, env);
@@ -6418,6 +6425,9 @@ var FinApi = (function () {
             if (trade.srcQty !== undefined && trade.srcQty !== null && trade.srcQty !== '' && row.srcAccount) patch.srcQty = Number(trade.srcQty);
             if (row.type !== '股息' && trade.dstQty !== undefined && trade.dstQty !== null && trade.dstQty !== '' && row.dstAccount) patch.dstQty = Number(trade.dstQty);
             if (row.type === '轉帳' && patch.srcQty !== undefined) patch.dstQty = patch.srcQty; // 轉帳：轉入金額一定跟轉出一樣
+            // 沒帶金額就用原本的；混合付款時這裡檢查的是總額
+            checkConfirmAmounts({ type: row.type, srcAccount: row.srcAccount, dstAccount: row.dstAccount,
+              srcQty: patch.srcQty !== undefined ? patch.srcQty : row.srcQty, dstQty: patch.dstQty !== undefined ? patch.dstQty : row.dstQty });
           }
           // 確認時可以順便改備註（例如持股信託每月確認時寫上分配股數、剩餘現金）；一組多筆的確認沒有 trade，不受影響
           if (p.trade && str(p.trade.note)) patch.note = FinValidate.safeText(str(p.trade.note));

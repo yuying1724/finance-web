@@ -994,6 +994,35 @@ test('待辦確認買入：手續費、稅款填負數或不是數字，股數�
   });
 });
 
+test('待辦確認支出、收入、轉帳：金額填 0、負數、文字或空白會擋下、還是待確認；千分位可以；這次要轉帳也一起擋', { skip }, async () => {
+  await withApp({ demo: false }, async (a) => {
+    const { page } = a, be = a.s.backend;
+    const ok = (r) => { assert.ok(r.ok, JSON.stringify(r)); return r.data; };
+    const today = be.ctx.FinDates.today(Date.now()), cats = be.call('bootstrap').data.categories;
+    const acct = (name) => ok(be.call('upsertAccount', { account: { name, type: '銀行', defaultSymbol: 'TWD' } })).account.id;
+    const bank = acct('甲銀'), bank2 = acct('乙銀');
+    const rule = (name, type, o) => ok(be.call('upsertRecurring', { recurring: { name, type, freq: '每月', days: [Number(today.slice(8))], holiday: '不調整', startDate: today, mode: '提醒確認', ...o } }));
+    rule('電費', '支出', { srcAccount: bank, srcSymbol: 'TWD', categoryId: cats.find((c) => c.name === '早餐').id }); // 金額未定
+    rule('利息', '收入', { dstAccount: bank, dstSymbol: 'TWD', dstQty: 50, categoryId: cats.find((c) => c.name === '利息收入').id, confirmTransferTo: bank2 });
+    rule('存錢', '轉帳', { srcAccount: bank, srcSymbol: 'TWD', srcQty: 100, dstAccount: bank2, dstSymbol: 'TWD', dstQty: 100 });
+    await a.login(); await page.waitForSelector('[data-testid=networth]'); await a.tab('todo');
+    const list = (type) => be.call('listTransactions', { filters: { type, status: '有效' } }).data.items;
+    const amount = page.locator('.sheet label.field:has-text("金額（TWD）") input'), save = page.locator('.sheet [data-testid=confirm-save]');
+    const open = async (name) => { await page.click(`[data-testid=pending-item]:has-text("${name}") [data-testid=confirm-pending]`); await save.waitFor(); };
+    for (const [name, type] of [['電費', '支出'], ['利息', '收入'], ['存錢', '轉帳']]) {
+      await open(name);
+      for (const [v, msg] of [['0', '金額必須大於 0；這一期真的是 0 元的話，請按「略過」'], ['-5', '金額必須大於 0'], ['abc', '金額不是有效的數字'], ['', '請輸入金額']]) {
+        await amount.fill(v); await save.click(); await page.locator('.sheet label.field.err .msg').getByText(msg, { exact: true }).waitFor();
+      }
+      await page.waitForTimeout(200); assert.equal(list(type).length + list('轉帳').filter((t) => t.relatedTxId).length, type === '轉帳' ? 2 : 0, name + '：擋下來的沒有入帳');
+      await amount.fill('1,000'); await save.click(); await page.waitForSelector('.sheet', { state: 'detached' });
+      await page.waitForSelector(`[data-testid=pending-item]:has-text("${name}")`, { state: 'detached' });
+      assert.ok(list(type).some((t) => (type === '收入' ? t.dstQty : t.srcQty) === 1000), name);
+      if (type === '收入') assert.equal(list('轉帳').filter((t) => t.relatedTxId && t.srcQty === 1000).length, 1, '連帶轉帳同金額');
+    }
+  });
+});
+
 test('首頁投資收益：本月股息＋已實現損益另列一行（不算進收入），顯示今年累計；點了到投資頁', { skip }, async () => {
   await withApp({}, async (a) => {
     const { page, s } = a;

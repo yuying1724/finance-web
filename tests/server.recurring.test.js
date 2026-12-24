@@ -180,6 +180,37 @@ test('待辦確認買入、賣出：手續費和稅款是負數或不是數字�
   }
 });
 
+test('待辦確認支出、收入、轉帳、換匯：金額不是大於 0 就擋下、整筆不動；沒改金額照原本的入帳，金額未定的要先填', () => {
+  const b = fresh();
+  const bank = b.acct('銀行', '銀行'), bank2 = b.acct('銀行二', '銀行'), usd = b.acct('美元', '銀行', 'USD');
+  b.at('2026-03-01');
+  const base = { freq: '每月', days: [4], mode: '提醒確認', startDate: '2026-03-01' }, hint = '；這一期真的是 0 元的話，請按「略過」';
+  const src = { srcAccount: bank, srcSymbol: 'TWD' }, food = b.cat('日用'), inc = b.call('bootstrap').data.categories.find((c) => c.type === '收入').id;
+  const kinds = [
+    ['支出', { ...src, categoryId: food }, { srcQty: 100 }, [['srcQty', '金額']]],
+    ['收入', { dstAccount: bank, dstSymbol: 'TWD', categoryId: inc }, { dstQty: 100 }, [['dstQty', '金額']]],
+    ['轉帳', { ...src, dstAccount: bank2, dstSymbol: 'TWD' }, { srcQty: 100, dstQty: 100 }, [['srcQty', '金額']]],
+    ['換匯', { ...src, dstAccount: usd, dstSymbol: 'USD' }, { srcQty: 3200, dstQty: 100 }, [['srcQty', '賣出金額'], ['dstQty', '買入金額']]],
+  ];
+  for (const [type, o, qty] of kinds) { b.recurring({ ...base, ...o, ...qty, name: type + '有金額', type }); b.recurring({ ...base, ...o, name: type + '未定', type }); }
+  b.runAt('2026-03-04');
+  const pend = (name) => b.boot().pendingConfirmations.find((t) => t.templateName === name);
+  const total = () => b.call('listTransactions', { filters: { status: '有效' } }).data.total;
+  for (const [type, , qty, sides] of kinds) {
+    const p = pend(type + '有金額'), open = pend(type + '未定'), before = total();
+    const bad = (item, trade, field, msg) => {
+      const r = b.call('confirmPending', { id: item.id, ...(trade ? { trade } : {}) });
+      assert.equal(r.ok, false, type + JSON.stringify(trade)); assert.deepEqual(r.error.details.errors, [{ field, message: msg }]);
+      assert.deepEqual([pend(item.templateName).updatedAt, total()], [item.updatedAt, before], '整筆不動，還是待確認');
+    };
+    for (const [k, label] of sides) for (const [v, msg] of [[0, label + '必須大於 0' + hint], ['0', label + '必須大於 0' + hint], [-5, label + '必須大於 0'], ['abc', label + '不是有效的數字']]) bad(p, { ...qty, [k]: v }, k, msg);
+    bad(open, null, sides[0][0], '請輸入' + sides[0][1]); bad(open, {}, sides[0][0], '請輸入' + sides[0][1]);
+    const vals = (r) => { assert.ok(r.ok, JSON.stringify(r)); const t = r.data.transactions[0]; return Object.fromEntries(Object.keys(qty).map((k) => [k, t[k]])); };
+    assert.deepEqual(vals(b.call('confirmPending', { id: p.id, trade: { date: '2026-03-04' } })), qty, '沒改金額');
+    assert.deepEqual(vals(b.call('confirmPending', { id: open.id, trade: qty })), qty, '確認時才填');
+  }
+});
+
 test('手動下單：當天提醒不影響餘額；延後不會多產生一筆；確認時依「實際成交日」重算交割日（對應 M6/M7/M8/M9/M10/M11）', () => {
   const b = fresh();
   const bank = b.acct('銀行', '銀行');

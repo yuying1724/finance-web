@@ -46,11 +46,12 @@ function optMoney(raw, label) {
   return !Number.isFinite(n) ? { error: `${label}不是有效的數字` } : n < 0 ? { error: `${label}不能是負數` } : { n };
 }
 
-/** 必填、要大於 0 的股數和金額：訊息跟編輯表單一樣 */
-function positiveNum(raw, label) {
+const ZERO_HINT = '；這一期真的是 0 元的話，請按「略過」';
+/** 必填、要大於 0 的股數和金額：訊息跟編輯表單一樣；zeroHint：填 0 時多說一句 */
+function positiveNum(raw, label, zeroHint = '') {
   if (String(raw).trim() === '') return { error: `請輸入${label}` };
   const n = Number(String(raw).replace(/[,\s]/g, ''));
-  return !Number.isFinite(n) ? { error: `${label}不是有效的數字` } : n <= 0 ? { error: `${label}必須大於 0` } : { n };
+  return !Number.isFinite(n) ? { error: `${label}不是有效的數字` } : n <= 0 ? { error: `${label}必須大於 0${n === 0 ? zeroHint : ''}` } : { n };
 }
 
 // ==================== 首頁「N 筆待確認」====================
@@ -499,10 +500,21 @@ function openSimpleConfirm(group) {
   }
   const save = h('button', { class: 'btn btn-primary', type: 'button', 'data-testid': 'confirm-save', onclick: async (e) => {
     clearErr();
+    const v = {};
+    if (!isGroup) {
+      const fx = first.type === '換匯';
+      if (first.srcAccount) v.srcQty = positiveNum(f.srcQty, fx ? '賣出金額' : '金額', ZERO_HINT);
+      if (first.dstAccount && first.type !== '轉帳') v.dstQty = positiveNum(f.dstQty, fx ? '買入金額' : '金額', ZERO_HINT);
+      const bad = Object.keys(v).filter((k) => v[k].error);
+      bad.forEach((k) => showErr(k, v[k].error));
+      const noXferTo = first.type === '收入' && f.xferOn && !f.xferTo; // 跟金額的錯誤一次標出來
+      if (noXferTo) showErr('transferTo', '請選擇要轉到哪個帳戶，或取消勾選「這次要轉帳」');
+      if (bad.length || noXferTo) return;
+    }
     await withBusy(e.currentTarget, async () => {
       try {
         const params = { id: first.id, requestId: api.newRequestId() };
-        if (!isGroup) params.trade = { date: f.date, srcQty: f.srcQty === '' ? undefined : f.srcQty, dstQty: f.dstQty === '' ? undefined : f.dstQty, srcAccount: f.srcAccount, dstAccount: f.dstAccount };
+        if (!isGroup) params.trade = { date: f.date, srcQty: v.srcQty && v.srcQty.n, dstQty: v.dstQty && v.dstQty.n, srcAccount: f.srcAccount, dstAccount: f.dstAccount };
         if (!isGroup && f.payOn) {
           const used = f.pays.filter((x) => x.acct || String(x.amt).trim() !== '');
           if (!used.length) { showErr('payments', '請選其他付款的帳戶並填金額，或取消勾選「混合付款」'); return; }
@@ -511,7 +523,6 @@ function openSimpleConfirm(group) {
         if (!isGroup && first.type === '轉帳') params.trade.dstQty = params.trade.srcQty; // 轉帳：轉入金額跟轉出一樣
         if (!isGroup && first.type === '收入') {
           // 這次要不要轉、轉到哪裡都明講（不靠後端照定期設定猜），畫面上看到什麼就記什麼
-          if (f.xferOn && !f.xferTo) { showErr('transferTo', '請選擇要轉到哪個帳戶，或取消勾選「這次要轉帳」'); return; }
           params.trade.transfer = !!f.xferOn;
           if (f.xferOn) { params.trade.transferTo = f.xferTo; if (f.transferTouched && f.transferDate) params.trade.transferDate = f.transferDate; } // 日期沒改過就不帶，後端用入帳那天
         }
