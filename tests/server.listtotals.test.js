@@ -123,3 +123,19 @@ test('搜尋：標的代號與名稱、金額（含千分位、全形、拆帳�
   assert.deepEqual(find('1400'), ['fx'], '原幣金額');
   assert.deepEqual(find('77'), [], '股數不是金額'); assert.deepEqual(find('twd'), [], '幣別不算標的');
 });
+
+test('搜尋不比對交易編號：搜 00878 只找到這檔股票，不會帶出 T000878；代號、名稱、商家、備註、金額照舊', () => {
+  const m = masters();
+  m.instruments['00878'] = Object.assign({}, m.instruments['0050'], { symbol: '00878', name: '國泰永續高股息' });
+  const FinLedger = require('../core/ledger.js');
+  const sp = (id, srcQty, o) => tx(Object.assign({ id, type: '支出', srcAccount: 'A001', srcSymbol: 'TWD', srcQty }, o));
+  const list = [
+    tx({ id: 'T000012', type: '買入', srcAccount: 'A001', srcSymbol: 'TWD', srcQty: 2001, amount: 2000, dstAccount: 'A005', dstSymbol: '00878', dstQty: 100 }),
+    sp('T000878', 65, { merchant: '早餐店' }), sp('T000879', 878, { note: '修車' }), sp('T000880', 30, { note: '問過 00878 的配息' }),
+  ];
+  const find = (q) => FinLedger.filterTransactions(list, { q }, m).map((t) => t.id).sort();
+  assert.deepEqual(find('00878'), ['T000012', 'T000880'], '股票代號、備註');
+  for (const q of ['T000878', 't000878', 'T0008']) assert.deepEqual(find(q), [], q);
+  assert.deepEqual(find('永續高股息'), ['T000012']); assert.deepEqual(find('早餐店'), ['T000878']); assert.deepEqual(find('修車'), ['T000879']);
+  assert.deepEqual(find('878'), ['T000012', 'T000879', 'T000880'], '金額 878 元，以及代號、備註含 878 的');
+});

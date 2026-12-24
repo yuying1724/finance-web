@@ -314,7 +314,7 @@ const NO_FILTER = { type: '', accountId: '', categoryId: '', q: '', includeVoid:
 // period：看哪段期間 month（單月 ym）／year（ym 那一年）／all／custom（from～to）；qMonth：搜尋時使用者自己按了「單月」
 const S = { view: 'list', ym: null, period: 'month', from: '', to: '', qMonth: false, filters: { ...NO_FILTER }, seq: 0, timer: null, load: () => {} /* 目前畫面的查詢 */, sum: null /* 月份統計 { ym, sum, v }：v＝查的時候的資料版本 */, cache: null /* 上一次的查詢結果 { key, list, sum }：重畫時先顯示，避免每次都閃「載入中…」 */ };
 
-/** 換成另一組條件（其他頁面帶進來的、清除篩選）：上次留下的一律清掉，不然會以為少了交易 */
+/** 換成另一組條件（其他頁面帶進來的、清除篩選）：上次留下的篩選一律清掉，不然會以為少了交易 */
 function setFilters(filters, ym) { S.filters = { ...NO_FILTER, ...filters }; S.qMonth = false; clearTimeout(S.timer); if (ym) { S.ym = ym; S.period = 'month'; } }
 /** 實際查的期間：單月時打關鍵字會自動找全部期間（除非自己按回「單月」） */
 function effPeriod() { return S.period === 'month' && S.filters.q.trim() && !S.qMonth ? 'all' : S.period; }
@@ -368,7 +368,7 @@ export function renderTransactions(root, route) {
   const dateIn = (key, label) => h('input', { type: 'date', value: S[key], 'aria-label': label, onchange: (e) => { S[key] = e.target.value; load(); } });
   const fromIn = dateIn('from', '開始日期'), toIn = dateIn('to', '結束日期');
   const customRow = h('div', { class: 'two-dates' }, fromIn, h('span', { class: 'muted' }, '～'), toIn);
-  const clearBtn = h('button', { type: 'button', class: 'chip chip-sm', 'data-testid': 'tx-clear', onclick: () => { setFilters({}); renderTransactions(root, { params: {} }); } }, icon('x'), '清除篩選');
+  const clearBtn = h('button', { type: 'button', class: 'chip chip-sm', 'data-testid': 'tx-clear', onclick: () => { setFilters({}, d.today.slice(0, 7)); S.from = S.to = ''; /* 期間回到本月，自訂日期也清掉 */ renderTransactions(root, { params: {} }); } }, icon('x'), '清除篩選');
   const hasFilter = () => { const f = S.filters; return !!(f.type || f.accountId || f.categoryId || f.q.trim()); };
   /** 依目前的期間與篩選，更新上方該顯示哪些控制項 */
   function paintHead() {
@@ -382,7 +382,7 @@ export function renderTransactions(root, route) {
     if (toIn.value !== S.to && document.activeElement !== toIn) toIn.value = S.to;
     summaryBox.style.display = p === 'month' ? '' : 'none';
     if (p !== 'month') investBox.style.display = 'none';
-    clearBtn.style.display = hasFilter() || S.filters.includeVoid ? '' : 'none';
+    clearBtn.style.display = hasFilter() || S.filters.includeVoid || p === 'custom' ? '' : 'none';
   }
 
   const typeSel = h('select', { 'aria-label': '類型', onchange: (e) => { S.filters.type = e.target.value; fillCats(); load(); } },
@@ -453,7 +453,10 @@ export function renderTransactions(root, route) {
       renderSum();
       listBox.classList.toggle('is-stale', S.cache.v !== api.writes.version || state.pendingWrites > 0);
       clear(listBox);
-      if (S.filters.q.trim()) listBox.appendChild(h('div', { class: 'muted small', style: { padding: '8px 2px 2px' }, 'data-testid': 'search-scope' }, `搜尋「${S.filters.q.trim()}」：${periodRange().label}共 ${list.total} 筆`));
+      // 自訂日期時打關鍵字只找那段期間，旁邊給一個按鈕改看全部期間（單月會自動找全部，見 effPeriod）
+      if (S.filters.q.trim()) listBox.appendChild(h('div', { class: 'row-flex', style: { flexWrap: 'wrap', justifyContent: 'space-between', padding: '8px 2px 2px' } },
+        h('span', { class: 'muted small', 'data-testid': 'search-scope' }, `搜尋「${S.filters.q.trim()}」：${periodRange().label}共 ${list.total} 筆`),
+        effPeriod() === 'custom' ? h('button', { type: 'button', class: 'chip chip-sm', 'data-testid': 'search-all', onclick: () => { S.period = 'all'; load(); } }, '改看全部期間') : null));
       if (!list.items.length) {
         listBox.appendChild(h('div', { class: 'empty' }, h('div', { class: 'big' }, icon('list')), hasFilter() ? '沒有符合條件的交易' : effPeriod() === 'month' ? '這個月還沒有交易' : '這段期間沒有交易'));
         return;

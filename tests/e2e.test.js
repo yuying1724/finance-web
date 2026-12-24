@@ -2835,6 +2835,49 @@ test('交易頁期間與篩選：從首頁或帳戶點進來不留上次的篩�
   });
 });
 
+test('交易頁自訂日期：打關鍵字只找那段期間、可以「改看全部期間」；「清除篩選」連自訂日期一起清掉、回到本月', { skip }, async () => {
+  await withApp({ demo: false }, async (a) => {
+    const { page } = a, be = a.s.backend, D = be.ctx.FinDates;
+    const ok = (r) => { assert.ok(r.ok, JSON.stringify(r)); return r.data; };
+    const today = D.today(Date.now()), month = today.slice(0, 7), prev = D.addMonths(month, -1);
+    const bank = ok(be.call('upsertAccount', { account: { name: '甲銀', type: '銀行', defaultSymbol: 'TWD' } })).account.id;
+    const categoryId = be.call('bootstrap').data.categories.find((c) => c.name === '早餐').id;
+    for (const [date, srcQty] of [[today, 30], [prev + '-10', 400], [prev + '-20', 50]]) ok(be.call('addTransaction', { tx: { type: '支出', date, srcAccount: bank, srcSymbol: 'TWD', srcQty, categoryId, merchant: '豆漿店' } }));
+    await a.login(); await page.waitForSelector('[data-testid=networth]'); await a.tab('tx');
+    const count = (n) => page.waitForFunction((x) => { const e = document.querySelector('[data-testid=ft-count]'); return e && e.textContent === `共 ${x} 筆`; }, n);
+    const period = (p) => page.click(`[data-testid=tx-period] [data-period=${p}]`);
+    const on = () => page.locator('[data-testid=tx-period] button.on').getAttribute('data-period');
+    const q = page.locator('input[aria-label=搜尋]'), all = page.locator('[data-testid=search-all]'), clear = page.locator('[data-testid=tx-clear]');
+    const scope = () => page.locator('[data-testid=search-scope]').innerText();
+    const custom = async () => { await period('custom'); await page.fill('[aria-label=開始日期]', prev + '-10'); await page.fill('[aria-label=結束日期]', prev + '-10'); };
+
+    // 自訂日期＋關鍵字：還是那段期間；按「改看全部期間」用同一個關鍵字找全部
+    await custom(); await count(1); assert.equal(await all.count(), 0, '沒打關鍵字就沒有這個按鈕');
+    await q.fill('豆漿'); await all.waitFor(); await count(1);
+    assert.equal(await on(), 'custom'); assert.match(await scope(), new RegExp(`「豆漿」：${prev}-10 ～ ${prev}-10共 1 筆`));
+    if (process.env.FIN_SHOT) await page.screenshot({ path: process.env.FIN_SHOT + '-custom.png', fullPage: true });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '手機寬度不會橫向捲動');
+    await all.click(); await count(3);
+    assert.equal(await on(), 'all'); assert.equal(await q.inputValue(), '豆漿'); assert.match(await scope(), /「豆漿」：全部期間共 3 筆/); assert.equal(await all.count(), 0);
+
+    // 清除篩選：關鍵字、自訂日期都清掉，回到本月（之前翻到別的月份也一樣）
+    const cleared = async () => {
+      await page.waitForFunction(() => !document.querySelector('[data-testid=filter-totals]') && document.querySelector('.day-head'));
+      assert.equal(await on(), 'month'); assert.equal(await q.inputValue(), ''); assert.equal(await clear.isVisible(), false);
+      assert.match(await page.locator('.month-nav .m').innerText(), new RegExp(`${Number(month.slice(5))} 月`));
+      assert.equal(await page.locator('.item').count(), 1, '只有本月那一筆');
+    };
+    await period('month'); await page.click('[aria-label=上個月]'); await custom(); await count(1); await clear.click(); await cleared();
+    await period('custom');
+    assert.deepEqual([await page.inputValue('[aria-label=開始日期]'), await page.inputValue('[aria-label=結束日期]')], [month + '-01', today], '再選自訂：從本月開始，不是上次的日期');
+    // 只選了自訂日期、沒有其他篩選，也可以清除
+    assert.equal(await clear.isVisible(), true); await clear.click(); await cleared();
+
+    // 單月打關鍵字：照舊自動找全部期間，不需要按鈕
+    await q.fill('豆漿'); await count(3); assert.equal(await on(), 'all'); assert.equal(await all.count(), 0);
+  });
+});
+
 test('待辦：一次確認多筆（預設不勾、全選、確認後入帳）；略過後可以「復原」，也能從交易詳情還原', { skip }, async () => {
   await withApp({ demo: false }, async (a) => {
     const { page } = a, be = a.s.backend;

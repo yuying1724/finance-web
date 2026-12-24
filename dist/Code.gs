@@ -152,7 +152,7 @@ var FinSchema = (function () {
     ENUMS: ENUMS, ENABLED_TX_TYPES: ENABLED_TX_TYPES, LIABILITY_TYPES: LIABILITY_TYPES, TABLES: TABLES,
     OPTION_LISTS: OPTION_LISTS, OPTIONS_SHEET: OPTIONS_SHEET, SHEET_ORDER: SHEET_ORDER, headers: headers, colOf: colOf,
     DB_VERSION: 1,
-    APP_VERSION: '0.9.107',
+    APP_VERSION: '0.9.108',
   };
   return api;
 })();
@@ -941,7 +941,7 @@ var FinLedger = (function () {
         if (t.categoryId !== f.categoryId && !(cat && cat.parentId === f.categoryId)) return false;
       }
       if (q) {
-        var hay = [t.note, amount === null ? t.id : '' /* 搜金額時不比對編號，T001280 不是 1280 元 */, t.merchant, t.tags, (categories[t.categoryId] || {}).name,
+        var hay = [t.note, t.merchant, /* 不比對交易編號：搜 00878 不該找到 T000878 */ t.tags, (categories[t.categoryId] || {}).name,
           (accounts[t.srcAccount] || {}).name, (accounts[t.dstAccount] || {}).name,
           symText(t.srcSymbol), symText(t.dstSymbol), t.relatedSymbol !== t.srcSymbol && t.relatedSymbol !== t.dstSymbol ? symText(t.relatedSymbol) : ''].join(' ').normalize('NFKC').toLowerCase();
         if (hay.indexOf(q) < 0 && !(amount !== null && hasAmount(t))) return false;
