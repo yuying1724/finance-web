@@ -2967,6 +2967,13 @@ var FinApi = (function () {
     if (v === undefined || v === null || v === '' || !isFinite(n)) throw FinFail('VALIDATION', '請輸入' + label);
     return n;
   }
+  /** 必填、要大於 0 的股數和金額（訊息跟編輯表單一樣） */
+  function positiveOrThrow(v, field, label) {
+    var n = Number(v), empty = v === undefined || v === null || String(v).trim() === '';
+    var msg = empty ? '請輸入' + label : !isFinite(n) ? label + '不是有效的數字' : n <= 0 ? label + '必須大於 0' : '';
+    if (msg) throw FinFail('VALIDATION', msg, { errors: [{ field: field, message: msg }], warnings: [] });
+    return n;
+  }
   /** 選填的手續費、稅款：空白＝0；負數和不是數字的擋下來（訊息跟編輯表單一樣） */
   function optMoneyOrThrow(v, field, label) {
     if (v === undefined || v === null || String(v).trim() === '') return 0;
@@ -3090,10 +3097,10 @@ var FinApi = (function () {
           if (row.type === '買入' || row.type === '賣出') {
             var newTradeDate = FinDates.isValid(str(trade.date)) ? str(trade.date) : row.date;
             patch.date = newTradeDate;
-            var qty = numOrThrow(trade.qty, row.type === '買入' ? '成交股數' : '賣出股數');
-            var cashQty = numOrThrow(trade.cashQty, row.type === '買入' ? '實付金額' : '實收金額');
+            var qty = positiveOrThrow(trade.qty, 'qty', '股數');
+            var cashQty = positiveOrThrow(trade.cashQty, 'cashQty', row.type === '買入' ? '實付金額' : '實收金額');
             if (row.type === '買入') { patch.dstQty = qty; patch.srcQty = cashQty; } else { patch.srcQty = qty; patch.dstQty = cashQty; }
-            patch.amount = numOrThrow(trade.amount, '成交金額');
+            patch.amount = positiveOrThrow(trade.amount, 'amount', '成交金額');
             patch.fee = optMoneyOrThrow(trade.fee, 'fee', '手續費');
             patch.tax = optMoneyOrThrow(trade.tax, 'tax', '稅款');
             var tpl = row.recurringId ? FinRepo.findById('recurring', row.recurringId) : null;

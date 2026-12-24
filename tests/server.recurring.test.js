@@ -147,7 +147,7 @@ test('券商定期定額（買入）：交割日＝成交日（0 天），待確
   assert.equal(pending1.length, 0, '券商定期定額當天交割，沒有待交割款');
 });
 
-test('待辦確認買入、賣出：手續費和稅款是負數或不是數字就擋下、不入帳；0 或空白可以', () => {
+test('待辦確認買入、賣出：手續費和稅款是負數或不是數字、股數和金額不是大於 0，就擋下、不入帳；手續費和稅款 0 或空白可以', () => {
   const b = fresh();
   const bank = b.acct('銀行', '銀行'), sec = b.acct('證券', '證券');
   b.broker({ accountId: sec, market: '台股', buySettleDays: 2, sellSettleDays: 2, calendar: '台灣', settleAccountId: bank });
@@ -166,6 +166,13 @@ test('待辦確認買入、賣出：手續費和稅款是負數或不是數字�
       assert.equal(r.ok, false, type + k + v); assert.equal(r.error.code, 'VALIDATION');
       assert.deepEqual(r.error.details.errors, [{ field: k, message: label + msg }]);
       assert.ok(pend(type), '還是待確認，沒有入帳');
+    }
+    for (const [k, label] of [['qty', '股數'], ['amount', '成交金額'], ['cashQty', type === '買入' ? '實付金額' : '實收金額']]) {
+      for (const [v, msg] of [[0, label + '必須大於 0'], ['0', label + '必須大於 0'], [-5, label + '必須大於 0'], ['abc', label + '不是有效的數字'], ['', '請輸入' + label], [' ', '請輸入' + label], [null, '請輸入' + label]]) {
+        const r = b.call('confirmPending', { id: p.id, trade: { ...trade, [k]: v } });
+        assert.equal(r.ok, false, type + k + v); assert.deepEqual(r.error.details.errors, [{ field: k, message: msg }]);
+        const now = pend(type); assert.ok(now, '還是待確認，沒有入帳'); assert.equal(now.updatedAt, p.updatedAt, '完全沒動到');
+      }
     }
     const r = b.call('confirmPending', { id: p.id, trade: { ...trade, ...good } });
     assert.ok(r.ok, JSON.stringify(r)); const t = r.data.transactions[0];

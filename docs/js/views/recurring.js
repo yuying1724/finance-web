@@ -46,6 +46,13 @@ function optMoney(raw, label) {
   return !Number.isFinite(n) ? { error: `${label}不是有效的數字` } : n < 0 ? { error: `${label}不能是負數` } : { n };
 }
 
+/** 必填、要大於 0 的股數和金額：訊息跟編輯表單一樣 */
+function positiveNum(raw, label) {
+  if (String(raw).trim() === '') return { error: `請輸入${label}` };
+  const n = Number(String(raw).replace(/[,\s]/g, ''));
+  return !Number.isFinite(n) ? { error: `${label}不是有效的數字` } : n <= 0 ? { error: `${label}必須大於 0` } : { n };
+}
+
 // ==================== 首頁「N 筆待確認」====================
 export function pendingCount() {
   const d = state.data;
@@ -659,13 +666,16 @@ function openTradeConfirm(item) {
 
   const save = h('button', { class: 'btn btn-primary', type: 'button', 'data-testid': 'confirm-save', onclick: async (e) => {
     clearErr();
-    const fee = optMoney(f.fee, '手續費'), tax = optMoney(f.tax, '稅款');
-    if (fee.error) showErr('fee', fee.error);
-    if (tax.error) showErr('tax', tax.error);
-    if (fee.error || tax.error) return;
+    const v = {
+      qty: positiveNum(f.qty, '股數'), amount: positiveNum(f.amount, '成交金額'), fee: optMoney(f.fee, '手續費'), tax: optMoney(f.tax, '稅款'),
+      cashQty: positiveNum(f.cashQty, isBuy ? '實付金額' : '實收金額'),
+    };
+    const bad = Object.keys(v).filter((k) => v[k].error);
+    bad.forEach((k) => showErr(k, v[k].error));
+    if (bad.length) return;
     await withBusy(e.currentTarget, async () => {
       try {
-        const trade = { date: f.date, qty: f.qty, amount: f.amount, fee: fee.n, tax: tax.n, cashQty: f.cashQty };
+        const trade = { date: f.date, qty: v.qty.n, amount: v.amount.n, fee: v.fee.n, tax: v.tax.n, cashQty: v.cashQty.n };
         if (f.settleTouched && f.settleDate) trade.settleDate = f.settleDate;
         await api.call('confirmPending', { id: item.id, trade, requestId: api.newRequestId() });
         sheet.close(); removePendingLocal([item]); refreshInBackground(); toast('已確認入帳');

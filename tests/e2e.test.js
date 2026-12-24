@@ -959,7 +959,7 @@ test('編輯預扣稅、手續費是 0 的股息和買入：只改備註就能�
   });
 });
 
-test('待辦確認買入：手續費、稅款填負數或不是數字會擋下、不入帳；空白和 0 可以', { skip }, async () => {
+test('待辦確認買入：手續費、稅款填負數或不是數字，股數、金額不是大於 0，會擋下、不入帳；手續費、稅款空白和 0 可以', { skip }, async () => {
   await withApp({ demo: false }, async (a) => {
     const { page } = a, be = a.s.backend;
     const ok = (r) => { assert.ok(r.ok, JSON.stringify(r)); return r.data; };
@@ -978,6 +978,13 @@ test('待辦確認買入：手續費、稅款填負數或不是數字會擋下�
         await page.locator('.sheet label.field.err .msg').getByText(label + msg).waitFor();
       }
       await input(label).fill(label === '稅款' ? '0' : '');
+    }
+    for (const [label, name, good] of [['成交股數', '股數', '10'], ['成交金額', '成交金額', '1,000'], ['實付金額', '實付金額', '1000']]) {
+      for (const [v, msg] of [['0', name + '必須大於 0'], ['-5', name + '必須大於 0'], ['abc', name + '不是有效的數字'], ['', '請輸入' + name]]) {
+        await input(label).fill(v); await page.click('.sheet [data-testid=confirm-save]');
+        await page.locator('.sheet label.field.err .msg').getByText(msg).waitFor();
+      }
+      await input(label).fill(good);
     }
     await page.waitForTimeout(300);
     const get = () => be.call('listTransactions', { filters: { type: '買入' } }).data.items[0];
