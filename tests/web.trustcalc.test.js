@@ -76,6 +76,10 @@ test('monthlyBuy：成交金額＝可用現金－剩餘現金－手續費（11 �
   assert.match(t.monthlyBuy({ available: 4100, qty: 0, fee: 40, leftover: 112 }).error, /分配單位數/);
   assert.match(t.monthlyBuy({ available: 100, qty: 1, fee: 40, leftover: 90 }).error, /沒有剩下/);
   assert.match(t.monthlyBuy({ available: 4100, qty: 21, fee: -1, leftover: 0 }).error, /負的/);
+  assert.match(t.monthlyBuy({ available: 4100, qty: 21, fee: 40, leftover: -1 }).error, /負的/);
+  assert.match(t.monthlyBuy({ available: 4100, qty: 21, fee: 'abc', leftover: 0 }).error, /手續費不是有效的數字/);
+  assert.match(t.monthlyBuy({ available: 4100, qty: 21, fee: 0, leftover: 'abc' }).error, /剩餘現金不是有效的數字/);
+  assert.equal(t.monthlyBuy({ available: 4100, qty: 21, fee: '', leftover: '1,000' }).amount, 3100, '空白當 0、千分位照舊');
 });
 
 test('isTrustAccount：名稱含「持股信託」且啟用', async () => {

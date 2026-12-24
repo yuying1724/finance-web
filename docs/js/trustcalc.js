@@ -94,6 +94,8 @@ export function monthlyBuy({ available, qty, fee, leftover }) {
   const av = num(available), q = num(qty), f = num(fee), l = num(leftover);
   const out = { amount: null, cashQty: null, avg: null, error: '' };
   if (!(q > 0)) { out.error = '請輸入分配單位數'; return out; }
+  const bad = (v) => !Number.isFinite(Number(String(v === undefined || v === null ? '' : v).replace(/,/g, ''))); // num() 會把不是數字的當 0，這裡要擋
+  if (bad(fee) || bad(leftover)) { out.error = (bad(fee) ? '手續費' : '剩餘現金') + '不是有效的數字'; return out; }
   if (f < 0 || l < 0) { out.error = '手續費和剩餘現金不能是負的'; return out; }
   out.cashQty = Math.round((av - l) * 100) / 100;
   out.amount = Math.round((av - l - f) * 100) / 100;

@@ -40,6 +40,12 @@ function fieldHelpers() {
   return { banner, fld, showErr, clearErr };
 }
 
+/** 選填金額（手續費、稅款…）：空白＝0；負數和不是數字的回傳 error，訊息跟編輯表單一樣 */
+function optMoney(raw, label) {
+  const n = Number(String(raw).replace(/[,\s]/g, ''));
+  return !Number.isFinite(n) ? { error: `${label}不是有效的數字` } : n < 0 ? { error: `${label}不能是負數` } : { n };
+}
+
 // ==================== 首頁「N 筆待確認」====================
 export function pendingCount() {
   const d = state.data;
@@ -599,6 +605,11 @@ function openTrustConfirm(item) {
     clearErr();
     if (f.qty === '' || !(Number(f.qty) > 0)) { showErr('qty', '請輸入分配單位數'); return; }
     if (f.leftover === '') { showErr('leftover', '請輸入剩餘現金合計，沒有的話填 0'); return; }
+    // 要在股利、利息入帳之前檢查，不然會只記到一半
+    const fee = optMoney(f.fee, '手續費'), left = optMoney(f.leftover, '剩餘現金');
+    if (fee.error) showErr('fee', fee.error);
+    if (left.error) showErr('leftover', left.error);
+    if (fee.error || left.error) return;
     const r = compute();
     if (!isFinite(extra())) { banner.style.display = ''; mount(banner, '股利、利息請輸入數字'); return; }
     if (r.error) { banner.style.display = ''; mount(banner, r.error); return; }
@@ -648,9 +659,13 @@ function openTradeConfirm(item) {
 
   const save = h('button', { class: 'btn btn-primary', type: 'button', 'data-testid': 'confirm-save', onclick: async (e) => {
     clearErr();
+    const fee = optMoney(f.fee, '手續費'), tax = optMoney(f.tax, '稅款');
+    if (fee.error) showErr('fee', fee.error);
+    if (tax.error) showErr('tax', tax.error);
+    if (fee.error || tax.error) return;
     await withBusy(e.currentTarget, async () => {
       try {
-        const trade = { date: f.date, qty: f.qty, amount: f.amount, fee: f.fee || 0, tax: f.tax || 0, cashQty: f.cashQty };
+        const trade = { date: f.date, qty: f.qty, amount: f.amount, fee: fee.n, tax: tax.n, cashQty: f.cashQty };
         if (f.settleTouched && f.settleDate) trade.settleDate = f.settleDate;
         await api.call('confirmPending', { id: item.id, trade, requestId: api.newRequestId() });
         sheet.close(); removePendingLocal([item]); refreshInBackground(); toast('已確認入帳');

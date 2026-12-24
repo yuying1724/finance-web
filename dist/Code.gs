@@ -152,7 +152,7 @@ var FinSchema = (function () {
     ENUMS: ENUMS, ENABLED_TX_TYPES: ENABLED_TX_TYPES, LIABILITY_TYPES: LIABILITY_TYPES, TABLES: TABLES,
     OPTION_LISTS: OPTION_LISTS, OPTIONS_SHEET: OPTIONS_SHEET, SHEET_ORDER: SHEET_ORDER, headers: headers, colOf: colOf,
     DB_VERSION: 1,
-    APP_VERSION: '0.9.109',
+    APP_VERSION: '0.9.110',
   };
   return api;
 })();
@@ -6237,6 +6237,13 @@ var FinApi = (function () {
     if (v === undefined || v === null || v === '' || !isFinite(n)) throw FinFail('VALIDATION', '請輸入' + label);
     return n;
   }
+  /** 選填的手續費、稅款：空白＝0；負數和不是數字的擋下來（訊息跟編輯表單一樣） */
+  function optMoneyOrThrow(v, field, label) {
+    if (v === undefined || v === null || String(v).trim() === '') return 0;
+    var n = Number(v), msg = !isFinite(n) ? label + '不是有效的數字' : n < 0 ? label + '不能是負數' : '';
+    if (msg) throw FinFail('VALIDATION', msg, { errors: [{ field: field, message: msg }], warnings: [] });
+    return n;
+  }
 
   /**
    * 「確認後轉到」：確認一筆收入（例如利息）的同時，連帶記一筆同金額的轉帳，從實際入帳的帳戶轉到另一個帳戶。
@@ -6357,8 +6364,8 @@ var FinApi = (function () {
             var cashQty = numOrThrow(trade.cashQty, row.type === '買入' ? '實付金額' : '實收金額');
             if (row.type === '買入') { patch.dstQty = qty; patch.srcQty = cashQty; } else { patch.srcQty = qty; patch.dstQty = cashQty; }
             patch.amount = numOrThrow(trade.amount, '成交金額');
-            patch.fee = trade.fee === undefined || trade.fee === null || trade.fee === '' ? 0 : Number(trade.fee);
-            patch.tax = trade.tax === undefined || trade.tax === null || trade.tax === '' ? 0 : Number(trade.tax);
+            patch.fee = optMoneyOrThrow(trade.fee, 'fee', '手續費');
+            patch.tax = optMoneyOrThrow(trade.tax, 'tax', '稅款');
             var tpl = row.recurringId ? FinRepo.findById('recurring', row.recurringId) : null;
             var acctForCalendar = row.type === '買入' ? row.dstAccount : row.srcAccount;
             var markets = marketsForAccount(c, acctForCalendar);

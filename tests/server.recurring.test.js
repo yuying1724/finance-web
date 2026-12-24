@@ -147,6 +147,32 @@ test('券商定期定額（買入）：交割日＝成交日（0 天），待確
   assert.equal(pending1.length, 0, '券商定期定額當天交割，沒有待交割款');
 });
 
+test('待辦確認買入、賣出：手續費和稅款是負數或不是數字就擋下、不入帳；0 或空白可以', () => {
+  const b = fresh();
+  const bank = b.acct('銀行', '銀行'), sec = b.acct('證券', '證券');
+  b.broker({ accountId: sec, market: '台股', buySettleDays: 2, sellSettleDays: 2, calendar: '台灣', settleAccountId: bank });
+  b.inst({ symbol: '0056', name: '元大高股息', type: 'ETF', quote: 'TWD', decimals: 0 });
+  b.at('2026-03-01');
+  const base = { freq: '每月', days: [4], mode: '手動下單', startDate: '2026-03-01' };
+  b.recurring({ ...base, name: '買', type: '買入', srcAccount: bank, srcSymbol: 'TWD', srcQty: 1000, dstAccount: sec, dstSymbol: '0056' });
+  b.recurring({ ...base, name: '賣', type: '賣出', srcAccount: sec, srcSymbol: '0056', srcQty: 10, dstAccount: bank, dstSymbol: 'TWD' });
+  b.runAt('2026-03-04');
+  const trade = { date: '2026-03-04', qty: 10, amount: 1000, cashQty: 1000 };
+  const pend = (type) => b.boot().pendingConfirmations.find((t) => t.type === type);
+  for (const [type, good] of [['買入', { fee: 0, tax: '' }], ['賣出', { fee: '', tax: '0' }]]) {
+    const p = pend(type); assert.ok(p, type);
+    for (const [k, label] of [['fee', '手續費'], ['tax', '稅款']]) for (const [v, msg] of [[-5, '不能是負數'], ['-5', '不能是負數'], ['abc', '不是有效的數字']]) {
+      const r = b.call('confirmPending', { id: p.id, trade: { ...trade, [k]: v } });
+      assert.equal(r.ok, false, type + k + v); assert.equal(r.error.code, 'VALIDATION');
+      assert.deepEqual(r.error.details.errors, [{ field: k, message: label + msg }]);
+      assert.ok(pend(type), '還是待確認，沒有入帳');
+    }
+    const r = b.call('confirmPending', { id: p.id, trade: { ...trade, ...good } });
+    assert.ok(r.ok, JSON.stringify(r)); const t = r.data.transactions[0];
+    assert.deepEqual([t.status, t.fee, t.tax, t.amount], ['有效', 0, 0, 1000]);
+  }
+});
+
 test('手動下單：當天提醒不影響餘額；延後不會多產生一筆；確認時依「實際成交日」重算交割日（對應 M6/M7/M8/M9/M10/M11）', () => {
   const b = fresh();
   const bank = b.acct('銀行', '銀行');

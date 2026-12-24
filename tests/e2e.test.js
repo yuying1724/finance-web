@@ -959,6 +959,34 @@ test('編輯預扣稅、手續費是 0 的股息和買入：只改備註就能�
   });
 });
 
+test('待辦確認買入：手續費、稅款填負數或不是數字會擋下、不入帳；空白和 0 可以', { skip }, async () => {
+  await withApp({ demo: false }, async (a) => {
+    const { page } = a, be = a.s.backend;
+    const ok = (r) => { assert.ok(r.ok, JSON.stringify(r)); return r.data; };
+    const today = be.ctx.FinDates.today(Date.now());
+    const bank = ok(be.call('upsertAccount', { account: { name: '甲銀', type: '銀行', defaultSymbol: 'TWD' } })).account.id;
+    const sec = ok(be.call('upsertAccount', { account: { name: '證券', type: '證券', defaultSymbol: 'TWD' } })).account.id;
+    ok(be.call('upsertInstrument', { instrument: { symbol: '0056', name: '元大高股息', type: 'ETF', market: '台股', quote: 'TWD', decimals: 0 } }));
+    ok(be.call('upsertRecurring', { recurring: { name: '買高股息', freq: '每月', days: [Number(today.slice(8))], holiday: '不調整', startDate: today, type: '買入', srcAccount: bank, srcSymbol: 'TWD', srcQty: 1000, dstAccount: sec, dstSymbol: '0056', mode: '手動下單' } }));
+    await a.login(); await page.waitForSelector('[data-testid=networth]'); await a.tab('todo');
+    await page.click('[data-testid=pending-item]:has-text("買高股息") [data-testid=confirm-pending]');
+    const input = (label) => page.locator(`.sheet label.field:has-text("${label}") input`);
+    await input('成交股數').fill('10'); await input('成交金額').fill('1000'); await input('實付金額').fill('1000');
+    for (const label of ['手續費', '稅款']) {
+      for (const [v, msg] of [['-5', '不能是負數'], ['abc', '不是有效的數字']]) {
+        await input(label).fill(v); await page.click('.sheet [data-testid=confirm-save]');
+        await page.locator('.sheet label.field.err .msg').getByText(label + msg).waitFor();
+      }
+      await input(label).fill(label === '稅款' ? '0' : '');
+    }
+    await page.waitForTimeout(300);
+    const get = () => be.call('listTransactions', { filters: { type: '買入' } }).data.items[0];
+    assert.equal(get().status, '待確認', '擋下來的沒有入帳');
+    await page.click('.sheet [data-testid=confirm-save]'); await page.waitForSelector('.sheet', { state: 'detached' });
+    const t = get(); assert.deepEqual([t.status, t.dstQty, t.srcQty, t.amount, t.fee, t.tax], ['有效', 10, 1000, 1000, 0, 0]);
+  });
+});
+
 test('首頁投資收益：本月股息＋已實現損益另列一行（不算進收入），顯示今年累計；點了到投資頁', { skip }, async () => {
   await withApp({}, async (a) => {
     const { page, s } = a;
@@ -2625,6 +2653,16 @@ test('持股信託：投資頁「持股信託」顯示股數／累計提存／�
     assert.match(await page.locator('.sheet [data-testid=trust-bankcmp]').innerText(), /差 \+1 股/); // 故意填錯一股，看得到差異
     await page.fill('.sheet [data-testid=trust-in-bankqty]', '1021');
     assert.match(await page.locator('.sheet [data-testid=trust-bankcmp]').innerText(), /一致/);
+    // 手續費、剩餘現金填負數或不是數字：擋下來，股利、利息也不會先記進去
+    const before = be.call('listTransactions', { filters: { accountId: trust } }).data.total;
+    for (const [id, label, good] of [['fee', '手續費', '40'], ['leftover', '剩餘現金', '112']]) {
+      for (const [v, msg] of [['-1', '不能是負數'], ['abc', '不是有效的數字']]) {
+        await page.fill(`.sheet [data-testid=trust-in-${id}]`, v); await page.click('.sheet [data-testid=confirm-save]');
+        await page.locator('.sheet label.field.err .msg').getByText(label + msg).waitFor();
+      }
+      await page.fill(`.sheet [data-testid=trust-in-${id}]`, good);
+    }
+    await page.waitForTimeout(300); assert.equal(be.call('listTransactions', { filters: { accountId: trust } }).data.total, before, '擋下來的什麼都沒記');
     await page.click('.sheet [data-testid=confirm-save]');
     await page.waitForSelector('.sheet', { state: 'detached' });
     let buy = null;
