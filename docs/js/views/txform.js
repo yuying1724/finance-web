@@ -683,17 +683,19 @@ export function openTxForm({ tx = null, preset = {}, onDone, draft = null, serve
       if (!FinMoney.fitsDecimals(a.n, decimalsOf(f[symKey]))) return { error: { field: key, message: `${f[symKey]} 最多 ${decimalsOf(f[symKey])} 位小數` } };
       return { n: a.n };
     };
-    const invAmt = (key, label, decSym) => {
+    const invAmt = (key, label, decSym, zeroOk = false) => {
       const a = parseAmount(f[key]);
       if (a.empty) return { error: { field: key, message: `請輸入${label}` } };
       if (a.bad) return { error: { field: key, message: `${label}不是有效的數字` } };
-      if (!(a.n > 0)) return { error: { field: key, message: `${label}必須大於 0` } };
+      if (zeroOk && a.n < 0) return { error: { field: key, message: `${label}不能是負數` } };
+      if (!zeroOk && !(a.n > 0)) return { error: { field: key, message: `${label}必須大於 0` } };
       if (!FinMoney.fitsDecimals(a.n, decimalsOf(decSym))) return { error: { field: key, message: `${decSym} 最多 ${decimalsOf(decSym)} 位小數` } };
       return { n: a.n };
     };
+    // 選填的金額（手續費、稅款、預扣稅、稅前股息）：0 跟空白都代表沒有，負數才擋（跟後端 core/validate.js 的 checkMoney 一致）
     const invAmtOpt = (key, label, decSym) => {
       if (String(f[key]).trim() === '') return { n: undefined };
-      return invAmt(key, label, decSym);
+      return invAmt(key, label, decSym, true);
     };
     if (!FinDates.isValid(f.date)) return { error: { field: 'date', message: '請選擇日期' } };
     if (type === '支出' || type === '收入' || type === '退款') {

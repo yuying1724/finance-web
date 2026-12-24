@@ -125,3 +125,15 @@ test('支出的信用卡入帳日（settleDate）：可以晚於消費日、不�
   assert.ok(same.ok);
   assert.equal(same.tx.settleDate, '');
 });
+
+test('股息、買入、賣出的選填金額（預扣稅、手續費、稅前股息）：0 和空白都可以，負數和不是數字的會擋；主要金額還是要大於 0', () => {
+  const div = { type: '股息', date: '2026-03-02', dstAccount: 'A001', dstSymbol: 'TWD', dstQty: 27082, relatedSymbol: '0050' };
+  const buy = { type: '買入', date: '2026-03-02', srcAccount: 'A001', srcSymbol: 'TWD', srcQty: 1000, dstAccount: 'A005', dstSymbol: '0050', dstQty: 10, amount: 1000 };
+  const sell = { type: '賣出', date: '2026-03-02', srcAccount: 'A005', srcSymbol: '0050', srcQty: 10, dstAccount: 'A001', dstSymbol: 'TWD', dstQty: 1000, amount: 1000 };
+  for (const [base, keys] of [[div, ['amount', 'fee', 'tax']], [buy, ['fee', 'tax']], [sell, ['fee', 'tax']]]) for (const k of keys) {
+    for (const v of [0, '0', '', null]) { const r = V.validateTransaction({ ...base, [k]: v }, ctx()); assert.ok(r.ok, base.type + k + JSON.stringify([v, r.errors])); }
+    for (const v of [-1, 'abc']) assert.deepEqual(fields(V.validateTransaction({ ...base, [k]: v }, ctx())), [k], base.type + k + v);
+  }
+  assert.deepEqual(fields(V.validateTransaction({ ...div, dstQty: 0 }, ctx())), ['dstQty']);
+  assert.deepEqual(fields(V.validateTransaction({ ...buy, srcQty: 0 }, ctx())), ['srcQty']);
+});

@@ -921,6 +921,44 @@ test('股息：除息日自動產生待確認，定期頁顯示預估明細；�
   });
 });
 
+test('編輯預扣稅、手續費是 0 的股息和買入：只改備註就能存、金額不變；0 和空白都可以，負數和不是數字的會擋，主要金額要大於 0', { skip }, async () => {
+  await withApp({ demo: false }, async (a) => {
+    const { page } = a, be = a.s.backend;
+    const ok = (r) => { assert.ok(r.ok, JSON.stringify(r)); return r.data; };
+    const today = be.ctx.FinDates.today(Date.now());
+    const bank = ok(be.call('upsertAccount', { account: { name: '甲銀', type: '銀行', defaultSymbol: 'TWD' } })).account.id;
+    const sec = ok(be.call('upsertAccount', { account: { name: '證券', type: '證券', defaultSymbol: 'TWD' } })).account.id;
+    ok(be.call('upsertInstrument', { instrument: { symbol: '00905', name: 'FT臺灣Smart', type: 'ETF', market: '台股', quote: 'TWD', decimals: 0 } }));
+    ok(be.call('addTransaction', { tx: { type: '股息', date: today, dstAccount: bank, dstSymbol: 'TWD', dstQty: 27082, amount: 27092, fee: 10, tax: 0, relatedSymbol: '00905', note: '股息舊' } }));
+    ok(be.call('addTransaction', { tx: { type: '買入', date: today, settleDate: today, srcAccount: bank, srcSymbol: 'TWD', srcQty: 1000, dstAccount: sec, dstSymbol: '00905', dstQty: 100, amount: 1000, fee: 0, tax: 0, note: '買入舊' } }));
+    await a.login(); await page.waitForSelector('[data-testid=networth]'); await a.tab('tx');
+    const get = (type) => be.call('listTransactions', { filters: { type } }).data.items[0];
+    const nums = (t) => [t.dstQty, t.amount, t.fee, t.tax];
+    const input = (label) => page.locator(`.sheet div.field:has-text("${label}") input`);
+    const edit = async (note) => { await page.click(`.item:has-text("${note}")`); await page.click('.sheet button:has-text("編輯")'); await page.waitForSelector('[data-testid=tx-save]'); };
+    const saved = async (type, note) => {
+      await a.save(); await page.waitForSelector('.sheet', { state: 'detached' });
+      for (let i = 0; i < 50 && get(type).note !== note; i++) await page.waitForTimeout(100);
+      assert.equal(get(type).note, note); await page.waitForSelector(`.item:has-text("${note}")`);
+    };
+    const blocked = async (label, value, message) => { await input(label).fill(value); await a.save(); await page.locator('.sheet').getByText(message).first().waitFor(); };
+
+    // 只改備註
+    await edit('股息舊'); assert.equal(await input('預扣稅').inputValue(), '0');
+    await input('備註').fill('股息新'); await saved('股息', '股息新'); assert.deepEqual(nums(get('股息')), [27082, 27092, 10, 0]);
+    // 負數、不是數字、主要金額 0 都擋；清空可以存，跟 0 一樣
+    await edit('股息新');
+    await blocked('預扣稅', '-5', '預扣稅不能是負數'); await blocked('預扣稅', 'abc', '預扣稅不是有效的數字'); await input('預扣稅').fill('');
+    await blocked('手續費', '-1', '手續費不能是負數'); await input('手續費').fill('10');
+    await blocked('實收金額', '0', '實收金額必須大於 0'); await input('實收金額').fill('27082');
+    assert.deepEqual([get('股息').note, ...nums(get('股息'))], ['股息新', 27082, 27092, 10, 0], '擋下來的沒有存');
+    await input('備註').fill('股息空白'); await saved('股息', '股息空白'); assert.deepEqual(nums(get('股息')), [27082, 27092, 10, 0]);
+    // 買入的手續費、稅款也一樣
+    await edit('買入舊'); await blocked('成交金額', '0', '成交金額必須大於 0'); await input('成交金額').fill('1000');
+    await input('備註').fill('買入新'); await saved('買入', '買入新'); assert.deepEqual([get('買入').srcQty, ...nums(get('買入'))], [1000, 100, 1000, 0, 0]);
+  });
+});
+
 test('首頁投資收益：本月股息＋已實現損益另列一行（不算進收入），顯示今年累計；點了到投資頁', { skip }, async () => {
   await withApp({}, async (a) => {
     const { page, s } = a;
